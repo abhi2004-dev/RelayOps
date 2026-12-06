@@ -1,5 +1,10 @@
 import cors from "cors";
-import express, { type Express, type Request, type Response } from "express";
+import express, {
+  type Express,
+  type NextFunction,
+  type Request,
+  type Response,
+} from "express";
 import type Redis from "ioredis";
 import type { Pool } from "pg";
 import {
@@ -7,10 +12,17 @@ import {
   type DependencyStatus,
   type HealthResponse,
 } from "@relayops/shared";
-import { createPgPool } from "./lib/db";
+import { runMigrations } from "./db/migrate";
+import { createPgPool } from "./db/pool";
 import { loadEnv } from "./lib/env";
 import { logger } from "./lib/logger";
 import { createRedisClient } from "./lib/redis";
+import {
+  closeEmailQueue,
+  type EnqueueEmailJobFn,
+} from "./queue/emailQueue";
+import { createCampaignsRouter } from "./routes/campaigns";
+import { createEmailsRouter } from "./routes/emails";
 
 loadEnv();
 
@@ -25,7 +37,10 @@ async function checkWithTimeout(
     await Promise.race([
       probe(),
       new Promise<never>((_, reject) => {
-        timer = setTimeout(() => reject(new Error("Health probe timed out")), timeoutMs);
+        timer = setTimeout(
+          () => reject(new Error("Health probe timed out")),
+          timeoutMs,
+        );
       }),
     ]);
     return "up";
@@ -36,7 +51,11 @@ async function checkWithTimeout(
   }
 }
 
-export function createApp(deps: { pool: Pool; redis: Redis }): Express {
+export function createApp(deps: {
+  pool: Pool;
+  redis: Redis;
+  enqueueEmailJob?: EnqueueEmailJobFn;
+}): Express {
   const app = express();
 
   app.use(cors());
@@ -65,13 +84,32 @@ export function createApp(deps: { pool: Pool; redis: Redis }): Express {
     res.status(healthy ? 200 : 503).json(payload);
   });
 
+  app.use(
+    "/api",
+    createCampaignsRouter({
+      pool: deps.pool,
+      enqueueEmailJob: deps.enqueueEmailJob,
+    }),
+  );
+  app.use("/api", createEmailsRouter({ pool: deps.pool }));
+
+  app.use(
+    (err: unknown, _req: Request, res: Response, _next: NextFunction) => {
+      logger.error({ err }, "Unhandled API error");
+      res.status(500).json({ error: "Internal server error" });
+    },
+  );
+
   return app;
 }
 
-function startServer(): void {
+async function startServer(): Promise<void> {
   const port = Number(process.env.PORT) || 4000;
   const pool = createPgPool();
   const redis = createRedisClient();
+
+  await runMigrations(pool);
+
   const app = createApp({ pool, redis });
 
   const server = app.listen(port, () => {
@@ -85,7 +123,11 @@ function startServer(): void {
     logger.info({ signal }, "Shutting down RelayOps API");
 
     server.close(async () => {
-      await Promise.allSettled([pool.end(), redis.quit()]);
+      await Promise.allSettled([
+        closeEmailQueue(),
+        pool.end(),
+        redis.quit(),
+      ]);
       process.exit(0);
     });
   };
@@ -95,5 +137,8 @@ function startServer(): void {
 }
 
 if (require.main === module) {
-  startServer();
+  startServer().catch((err) => {
+    logger.error({ err }, "RelayOps API failed to start");
+    process.exit(1);
+  });
 }

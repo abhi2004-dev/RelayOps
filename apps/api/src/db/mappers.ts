@@ -1,0 +1,124 @@
+import type {
+  Campaign,
+  CampaignWithCounts,
+  EmailJob,
+  EmailStatus,
+  Sender,
+} from "@relayops/shared";
+
+export interface SenderRow {
+  id: string;
+  user_id: string;
+  email: string;
+  name: string | null;
+  hourly_limit: number;
+  created_at: Date | string;
+}
+
+export interface CampaignRow {
+  id: string;
+  user_id: string;
+  sender_id: string;
+  name: string;
+  subject: string;
+  body: string;
+  start_at: Date | string;
+  delay_ms: number;
+  hourly_limit: number;
+  status: string;
+  created_at: Date | string;
+}
+
+export interface CampaignWithCountsRow extends CampaignRow {
+  total: number;
+  scheduled: number;
+  processing: number;
+  sent: number;
+  failed: number;
+}
+
+export interface EmailJobRow {
+  id: string;
+  campaign_id: string;
+  user_id: string;
+  sender_id: string;
+  recipient: string;
+  subject: string;
+  body: string;
+  scheduled_at: Date | string;
+  status: EmailStatus;
+  sent_at: Date | string | null;
+  message_id: string | null;
+  preview_url: string | null;
+  last_error: string | null;
+  attempts: number;
+  created_at: Date | string;
+  updated_at: Date | string;
+}
+
+function toIso(value: Date | string): string {
+  return value instanceof Date ? value.toISOString() : new Date(value).toISOString();
+}
+
+export function mapSenderRow(row: SenderRow): Sender {
+  return {
+    id: row.id,
+    userId: row.user_id,
+    email: row.email,
+    name: row.name,
+    hourlyLimit: row.hourly_limit,
+    createdAt: toIso(row.created_at),
+  };
+}
+
+export function mapCampaignRow(row: CampaignRow): Campaign {
+  return {
+    id: row.id,
+    userId: row.user_id,
+    senderId: row.sender_id,
+    name: row.name,
+    subject: row.subject,
+    body: row.body,
+    startAt: toIso(row.start_at),
+    delayMs: row.delay_ms,
+    hourlyLimit: row.hourly_limit,
+    status: row.status,
+    createdAt: toIso(row.created_at),
+  };
+}
+
+export function mapCampaignWithCountsRow(
+  row: CampaignWithCountsRow,
+): CampaignWithCounts {
+  return {
+    ...mapCampaignRow(row),
+    counts: {
+      total: Number(row.total),
+      scheduled: Number(row.scheduled),
+      processing: Number(row.processing),
+      sent: Number(row.sent),
+      failed: Number(row.failed),
+    },
+  };
+}
+
+export function mapEmailJobRow(row: EmailJobRow): EmailJob {
+  return {
+    id: row.id,
+    campaignId: row.campaign_id,
+    userId: row.user_id,
+    senderId: row.sender_id,
+    recipient: row.recipient,
+    subject: row.subject,
+    body: row.body,
+    scheduledAt: toIso(row.scheduled_at),
+    status: row.status,
+    sentAt: row.sent_at ? toIso(row.sent_at) : null,
+    messageId: row.message_id,
+    previewUrl: row.preview_url,
+    lastError: row.last_error,
+    attempts: row.attempts,
+    createdAt: toIso(row.created_at),
+    updatedAt: toIso(row.updated_at),
+  };
+}

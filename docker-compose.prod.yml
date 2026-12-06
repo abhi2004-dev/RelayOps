@@ -38,6 +38,9 @@ services:
     image: ghcr.io/abhi2004-dev/relayops-api:latest
     restart: unless-stopped
     env_file: .env
+    environment:
+      WORKER_CONCURRENCY: ${WORKER_CONCURRENCY:-5}
+      MIN_DELAY_MS: ${MIN_DELAY_MS:-2000}
     depends_on:
       postgres:
         condition: service_healthy

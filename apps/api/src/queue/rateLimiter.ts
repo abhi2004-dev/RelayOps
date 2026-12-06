@@ -1,0 +1,108 @@
+import type Redis from "ioredis";
+
+const DEFAULT_WINDOW_TTL_SECONDS = 7200;
+const HOUR_MS = 3_600_000;
+
+export const HOURLY_RATE_LIMIT_LUA = `
+local key = KEYS[1]
+local limit = tonumber(ARGV[1])
+local ttl = tonumber(ARGV[2])
+
+local current = tonumber(redis.call('GET', key) or '0')
+if current >= limit then
+  return {0, current}
+end
+
+local newCount = redis.call('INCR', key)
+if newCount == 1 then
+  redis.call('EXPIRE', key, ttl)
+end
+
+return {1, newCount}
+`;
+
+export interface RateLimitCheckResult {
+  allowed: boolean;
+  currentCount: number;
+  windowKey: string;
+  nextHourStartMs: number;
+}
+
+function pad2(n: number): string {
+  return String(n).padStart(2, "0");
+}
+
+export function formatUtcHourWindow(nowMs: number): string {
+  const date = new Date(nowMs);
+  return (
+    String(date.getUTCFullYear()) +
+    pad2(date.getUTCMonth() + 1) +
+    pad2(date.getUTCDate()) +
+    pad2(date.getUTCHours())
+  );
+}
+
+export function getRateLimitWindowInfo(
+  senderId: string,
+  nowMs = Date.now(),
+): { windowKey: string; nextHourStartMs: number } {
+  const hourBucket = formatUtcHourWindow(nowMs);
+  const windowKey = `rate:${senderId}:${hourBucket}`;
+  const nextHourStartMs = (Math.floor(nowMs / HOUR_MS) + 1) * HOUR_MS;
+  return { windowKey, nextHourStartMs };
+}
+
+/**
+ * Atomically checks and increments a sender's UTC hourly send counter in Redis.
+ * When current >= limit, returns allowed=false without incrementing.
+ */
+export async function checkAndConsumeHourlyLimit(
+  redis: Pick<Redis, "eval">,
+  senderId: string,
+  limit: number,
+  nowMs = Date.now(),
+): Promise<RateLimitCheckResult> {
+  const safeLimit = Math.max(1, Math.floor(limit));
+  const { windowKey, nextHourStartMs } = getRateLimitWindowInfo(
+    senderId,
+    nowMs,
+  );
+
+  const raw = (await redis.eval(
+    HOURLY_RATE_LIMIT_LUA,
+    1,
+    windowKey,
+    safeLimit,
+    DEFAULT_WINDOW_TTL_SECONDS,
+  )) as [number | string, number | string];
+
+  const allowed = Number(raw[0]) === 1;
+  const currentCount = Number(raw[1]);
+
+  return {
+    allowed,
+    currentCount,
+    windowKey,
+    nextHourStartMs,
+  };
+}
+
+/**
+ * Marks a Slack notification key once per sender per hour window using SET NX EX.
+ * Returns true only for the first call in that window.
+ */
+export async function shouldNotifySlackRateLimit(
+  redis: Pick<Redis, "set">,
+  senderId: string,
+  windowKey: string,
+): Promise<boolean> {
+  const dedupeKey = `slack_notified:${senderId}:${windowKey}`;
+  const result = await redis.set(
+    dedupeKey,
+    "1",
+    "EX",
+    DEFAULT_WINDOW_TTL_SECONDS,
+    "NX",
+  );
+  return result === "OK";
+}

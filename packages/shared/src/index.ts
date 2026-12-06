@@ -6,3 +6,14 @@ export {
   type ServiceHealthStatus,
   type HealthResponse,
 } from "./health";
+
+export {
+  EmailStatusSchema,
+  CreateCampaignSchema,
+  type EmailStatus,
+  type CreateCampaignInput,
+  type Sender,
+  type Campaign,
+  type CampaignWithCounts,
+  type EmailJob,
+} from "./campaigns";
