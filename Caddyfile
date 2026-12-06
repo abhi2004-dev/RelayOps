@@ -1,0 +1,14 @@
+{$APP_DOMAIN} {
+    handle /api/auth/* {
+        reverse_proxy web:3000
+    }
+    handle /api/* {
+        reverse_proxy api:4000
+    }
+    handle /admin/queues* {
+        reverse_proxy api:4000
+    }
+    handle {
+        reverse_proxy web:3000
+    }
+}

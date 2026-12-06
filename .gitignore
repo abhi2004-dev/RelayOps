@@ -1,0 +1,25 @@
+# Dependencies
+node_modules
+.pnp
+.pnp.*
+
+# Environment
+.env
+.env.*
+!.env.example
+
+# Build outputs
+dist
+.next
+out
+build
+*.tsbuildinfo
+
+# Certificates / keys
+*.pem
+
+# Logs & OS
+*.log
+npm-debug.log*
+.DS_Store
+Thumbs.db

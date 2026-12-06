@@ -1,0 +1,22 @@
+{
+  "name": "relayops",
+  "version": "0.1.0",
+  "private": true,
+  "workspaces": [
+    "apps/*",
+    "packages/*"
+  ],
+  "scripts": {
+    "dev:api": "npm run dev --workspace=@relayops/api",
+    "dev:worker": "npm run dev:worker --workspace=@relayops/api",
+    "dev:web": "npm run dev --workspace=@relayops/web",
+    "build:shared": "npm run build --workspace=@relayops/shared",
+    "build:api": "npm run build:shared && npm run build --workspace=@relayops/api",
+    "build:web": "npm run build:shared && npm run build --workspace=@relayops/web",
+    "build": "npm run build:shared && npm run build --workspace=@relayops/api && npm run build --workspace=@relayops/web",
+    "typecheck": "npm run typecheck --workspace=@relayops/shared && npm run typecheck --workspace=@relayops/api && npm run typecheck --workspace=@relayops/web"
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  }
+}
