@@ -1,47 +1,15 @@
-import { Type } from "@google/genai";
 import {
   ReplyTriageResultSchema,
   type ReplyTriageResult,
 } from "@relayops/shared";
+import type { GenerateContentFn } from "./gemini";
 import {
-  createGeminiClient,
-  estimateGeminiCostUsd,
-  getGeminiEvalModel,
-  getGeminiFallbackModel,
-  type GenerateContentFn,
-} from "./gemini";
-import { callWithGeminiRetry } from "./geminiRetry";
+  estimateProviderCostUsd,
+  generateStructuredJson,
+  type LLMProvider,
+} from "./llmRouter";
 
 const CONFIDENCE_GATE_THRESHOLD = 0.75;
-
-const REPLY_TRIAGE_RESPONSE_SCHEMA = {
-  type: Type.OBJECT,
-  properties: {
-    label: {
-      type: Type.STRING,
-      enum: [
-        "interested",
-        "not_interested",
-        "out_of_office",
-        "unsubscribe",
-        "wrong_person",
-      ],
-    },
-    confidence: { type: Type.NUMBER },
-    recommendedAction: {
-      type: Type.STRING,
-      enum: [
-        "notify_slack_and_pause",
-        "pause_sequence",
-        "reschedule_later",
-        "suppress_permanently",
-        "human_review",
-      ],
-    },
-    reasoning: { type: Type.STRING },
-  },
-  required: ["label", "confidence", "recommendedAction", "reasoning"],
-};
 
 const SYSTEM_INSTRUCTION = `You are a B2B email reply triage classifier.
 Classify each reply into one exact label and recommendedAction:
@@ -51,10 +19,17 @@ Classify each reply into one exact label and recommendedAction:
 - unsubscribe -> suppress_permanently (explicit opt-out, "remove me", "stop emailing", GDPR/CAN-SPAM deletion request)
 - wrong_person -> human_review (no longer at company, "reach out to X instead", "not my department", forwarded/referring colleague)
 
-Return confidence between 0.0 and 1.0 and a concise 1-sentence reasoning.`;
+Respond ONLY with a valid JSON object matching this exact schema:
+{
+  "label": "interested" | "not_interested" | "out_of_office" | "unsubscribe" | "wrong_person",
+  "confidence": number (0.0 to 1.0),
+  "recommendedAction": "notify_slack_and_pause" | "pause_sequence" | "reschedule_later" | "suppress_permanently" | "human_review",
+  "reasoning": string (concise 1-sentence explanation)
+}`;
 
 export interface ClassifyReplyOutput {
   result: ReplyTriageResult;
+  provider: LLMProvider;
   model: string;
   inputTokens: number;
   outputTokens: number;
@@ -63,60 +38,45 @@ export interface ClassifyReplyOutput {
 
 export async function classifyReply(
   input: { replyText: string; senderEmail?: string },
-  deps: { generateContent?: GenerateContentFn; sleep?: (ms: number) => Promise<void> } = {},
+  deps: {
+    generateContent?: GenerateContentFn;
+    fetchFn?: typeof fetch;
+    sleep?: (ms: number) => Promise<void>;
+  } = {},
 ): Promise<ClassifyReplyOutput> {
-  const models = [
-    getGeminiEvalModel(),
-    getGeminiFallbackModel(),
-    "gemini-3.1-flash-lite",
-  ];
-  const generateContent: GenerateContentFn =
-    deps.generateContent ??
-    ((req) => createGeminiClient().models.generateContent(req));
-
   const userPrompt = input.senderEmail
     ? `Sender: ${input.senderEmail}\nReply:\n${input.replyText}`
     : `Reply:\n${input.replyText}`;
 
-  let modelUsed = models[0];
-  const response = await callWithGeminiRetry(
-    async (model) => {
-      modelUsed = model;
-      return generateContent({
-        model,
-        contents: [{ role: "user", parts: [{ text: userPrompt }] }],
-        config: {
-          systemInstruction: SYSTEM_INSTRUCTION,
-          responseMimeType: "application/json",
-          responseSchema: REPLY_TRIAGE_RESPONSE_SCHEMA,
-        },
-      });
-    },
-    { models, sleep: deps.sleep },
-  );
+  const routed = await generateStructuredJson({
+    systemPrompt: SYSTEM_INSTRUCTION,
+    userPrompt,
+    schema: ReplyTriageResultSchema,
+    task: "eval",
+    fetchFn: deps.fetchFn,
+    generateContent: deps.generateContent,
+    sleep: deps.sleep,
+  });
 
-  const inputTokens = response.usageMetadata?.promptTokenCount ?? 0;
-  const outputTokens = response.usageMetadata?.candidatesTokenCount ?? 0;
-  const estimatedCostUsd = estimateGeminiCostUsd(
-    modelUsed,
-    inputTokens,
-    outputTokens,
+  const estimatedCostUsd = estimateProviderCostUsd(
+    routed.provider,
+    routed.model,
+    routed.inputTokens,
+    routed.outputTokens,
   );
-
-  const rawJson = JSON.parse(response.text ?? "{}") as unknown;
-  const validated = ReplyTriageResultSchema.parse(rawJson);
 
   // Confidence gate: force human_review below 0.75
   const finalResult: ReplyTriageResult =
-    validated.confidence < CONFIDENCE_GATE_THRESHOLD
-      ? { ...validated, recommendedAction: "human_review" }
-      : validated;
+    routed.data.confidence < CONFIDENCE_GATE_THRESHOLD
+      ? { ...routed.data, recommendedAction: "human_review" }
+      : routed.data;
 
   return {
     result: finalResult,
-    model: modelUsed,
-    inputTokens,
-    outputTokens,
+    provider: routed.provider,
+    model: `${routed.provider}:${routed.model}`,
+    inputTokens: routed.inputTokens,
+    outputTokens: routed.outputTokens,
     estimatedCostUsd,
   };
 }

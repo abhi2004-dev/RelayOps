@@ -1,8 +1,3 @@
-import {
-  Type,
-  type Content,
-  type FunctionDeclaration,
-} from "@google/genai";
 import type Redis from "ioredis";
 import type { Pool } from "pg";
 import { z } from "zod";
@@ -12,19 +7,19 @@ import {
   type AgentLead,
   type AgentPlanRequest,
   type AgentRun,
-  type AgentToolTraceEntry,
 } from "@relayops/shared";
 import { mapAgentRunRow, type AgentRunRow } from "../db/mappers";
 import { getRateLimitWindowInfo } from "../queue/rateLimiter";
 import {
-  createGeminiClient,
-  estimateGeminiCostUsd,
-  getGeminiFallbackModel,
-  getGeminiModel,
   AgentQuotaExceededError,
   type GenerateContentFn,
 } from "./gemini";
-import { callWithGeminiRetry } from "./geminiRetry";
+import {
+  estimateProviderCostUsd,
+  generateStructuredJson,
+  runToolLoopWithFallback,
+  type RouterToolDefinition,
+} from "./llmRouter";
 
 const MAX_TOOL_TURNS = 5;
 const HOUR_MS = 3_600_000;
@@ -37,9 +32,9 @@ function parsePositiveInt(raw: string | undefined, fallback: number): number {
 }
 
 function stripJsonCodeFence(text: string): string {
-  const trimmed = text.trim();
-  const match = trimmed.match(/^```(?:json)?\s*([\s\S]*?)\s*```$/i);
-  return match ? match[1].trim() : trimmed;
+  const withoutThink = text.replace(/<think>[\s\S]*?<\/think>/gi, "").trim();
+  const match = withoutThink.match(/^```(?:json)?\s*([\s\S]*?)\s*```$/i);
+  return match ? match[1].trim() : withoutThink;
 }
 
 function extractLeadEmail(lead: AgentLead): string {
@@ -99,18 +94,18 @@ function normalizeLeads(
   return { validEmails, skippedCount, warnings };
 }
 
-const TOOL_DECLARATIONS: FunctionDeclaration[] = [
+const ROUTER_TOOLS: RouterToolDefinition[] = [
   {
     name: "define_icp_and_strategy",
     description:
       "Normalizes target ICP, outreach tone, and recommended pacing parameters based on the user's campaign goal.",
     parameters: {
-      type: Type.OBJECT,
+      type: "object",
       properties: {
-        targetRole: { type: Type.STRING },
-        industry: { type: Type.STRING },
-        painPoint: { type: Type.STRING },
-        tone: { type: Type.STRING },
+        targetRole: { type: "string" },
+        industry: { type: "string" },
+        painPoint: { type: "string" },
+        tone: { type: "string" },
       },
       required: ["targetRole", "industry", "painPoint", "tone"],
     },
@@ -120,11 +115,11 @@ const TOOL_DECLARATIONS: FunctionDeclaration[] = [
     description:
       "Validates email syntax, deduplicates leads, and enforces the MAX_AGENT_RECIPIENTS guardrail.",
     parameters: {
-      type: Type.OBJECT,
+      type: "object",
       properties: {
         leads: {
-          type: Type.ARRAY,
-          items: { type: Type.STRING },
+          type: "array",
+          items: { type: "string" },
           description: "Array of raw lead email strings to validate and normalize.",
         },
       },
@@ -136,12 +131,12 @@ const TOOL_DECLARATIONS: FunctionDeclaration[] = [
     description:
       "Inspects live Redis hourly quota usage for the sender and estimates overflow and completion time.",
     parameters: {
-      type: Type.OBJECT,
+      type: "object",
       properties: {
-        recipientCount: { type: Type.INTEGER },
-        delayMs: { type: Type.INTEGER },
-        hourlyLimit: { type: Type.INTEGER },
-        senderId: { type: Type.STRING },
+        recipientCount: { type: "integer" },
+        delayMs: { type: "integer" },
+        hourlyLimit: { type: "integer" },
+        senderId: { type: "string" },
       },
       required: ["recipientCount", "delayMs", "hourlyLimit", "senderId"],
     },
@@ -152,6 +147,7 @@ export interface CampaignAgentDeps {
   pool: Pool;
   redis: Pick<Redis, "get">;
   generateContent?: GenerateContentFn;
+  fetchFn?: typeof fetch;
   sleep?: (ms: number) => Promise<void>;
 }
 
@@ -183,25 +179,14 @@ export async function planCampaignWithAgent(
     throw new AgentQuotaExceededError(usedTokens, maxDailyTokens);
   }
 
-  const models = [
-    getGeminiModel(),
-    getGeminiFallbackModel(),
-    "gemini-3.5-flash-lite",
-  ];
-  let model = models[0];
-  const generateContent: GenerateContentFn =
-    deps.generateContent ??
-    ((req) => createGeminiClient().models.generateContent(req));
-
   const startAtIso = params.request.startAt ?? new Date().toISOString();
   const startAtMs = Date.parse(startAtIso);
   const requestLeadStrings = params.request.leads.map(extractLeadEmail);
 
-  const toolTrace: AgentToolTraceEntry[] = [];
-  let inputTokens = 0;
-  let outputTokens = 0;
-
-  let latestValidEmails = normalizeLeads(requestLeadStrings, maxRecipients).validEmails;
+  let latestValidEmails = normalizeLeads(
+    requestLeadStrings,
+    maxRecipients,
+  ).validEmails;
   let latestWarnings: string[] = [];
   let latestPreview: AgentCampaignDraft["schedulePreview"] = {
     totalRecipients: latestValidEmails.length,
@@ -215,9 +200,6 @@ export async function planCampaignWithAgent(
     toolName: string,
     args: Record<string, unknown>,
   ): Promise<Record<string, unknown>> {
-    const started = Date.now();
-    let result: Record<string, unknown>;
-
     if (toolName === "define_icp_and_strategy") {
       const targetRole = String(args.targetRole ?? "Decision Makers").trim();
       const industry = String(args.industry ?? "B2B SaaS").trim();
@@ -226,7 +208,7 @@ export async function planCampaignWithAgent(
       ).trim();
       const tone = String(args.tone ?? "direct, concise, consultative").trim();
 
-      result = {
+      return {
         normalizedIcp: `${targetRole} at ${industry} organizations dealing with ${painPoint}`,
         tone,
         recommendedDelayMs: 2000,
@@ -236,15 +218,19 @@ export async function planCampaignWithAgent(
           "Avoid spam trigger phrasing or excessive exclamation marks",
         ],
       };
-    } else if (toolName === "validate_and_normalize_leads") {
+    }
+
+    if (toolName === "validate_and_normalize_leads") {
       const argLeads = Array.isArray(args.leads) ? args.leads : [];
       const sourceLeads =
         argLeads.length > 0 ? argLeads : requestLeadStrings;
       const normalized = normalizeLeads(sourceLeads, maxRecipients);
       latestValidEmails = normalized.validEmails;
       latestWarnings = normalized.warnings;
-      result = normalized;
-    } else if (toolName === "preview_schedule_capacity") {
+      return normalized;
+    }
+
+    if (toolName === "preview_schedule_capacity") {
       const recipientCount = Math.max(
         0,
         Number(args.recipientCount ?? latestValidEmails.length) || 0,
@@ -271,11 +257,12 @@ export async function planCampaignWithAgent(
       const remainingThisHour = Math.max(0, hourlyLimit - currentHourUsed);
       const willSpillOverNextHour = recipientCount > remainingThisHour;
 
-      let estimatedFinishMs = startAtMs + Math.max(0, recipientCount - 1) * delayMs;
+      let estimatedFinishMs =
+        startAtMs + Math.max(0, recipientCount - 1) * delayMs;
       if (willSpillOverNextHour) {
         const overflowCount = recipientCount - remainingThisHour;
         const extraHours = Math.floor((overflowCount - 1) / hourlyLimit);
-        const remainderInFinalHour = ((overflowCount - 1) % hourlyLimit);
+        const remainderInFinalHour = (overflowCount - 1) % hourlyLimit;
         estimatedFinishMs =
           nextHourStartMs +
           extraHours * HOUR_MS +
@@ -289,21 +276,13 @@ export async function planCampaignWithAgent(
         willSpillOverNextHour,
         estimatedFinishIso: new Date(estimatedFinishMs).toISOString(),
       };
-      result = latestPreview;
-    } else {
-      result = { error: `Unknown tool: ${toolName}` };
+      return latestPreview;
     }
 
-    toolTrace.push({
-      toolName,
-      args,
-      result,
-      durationMs: Date.now() - started,
-    });
-    return result;
+    return { error: `Unknown tool: ${toolName}` };
   }
 
-  const systemInstruction = `You are RelayOps Campaign Planner.
+  const systemPrompt = `You are RelayOps Campaign Planner.
 Always use the three tools in order when planning:
 1) define_icp_and_strategy
 2) validate_and_normalize_leads
@@ -329,113 +308,34 @@ After calling the tools, respond ONLY with a valid JSON object matching this exa
   }
 }`;
 
-  const contents: Content[] = [
-    {
-      role: "user",
-      parts: [
-        {
-          text: JSON.stringify({
-            prompt: params.request.prompt,
-            senderId: params.senderId,
-            senderEmail: params.senderEmail,
-            startAt: startAtIso,
-            maxRecipients,
-            leads: requestLeadStrings,
-          }),
-        },
-      ],
-    },
-  ];
+  const userPrompt = JSON.stringify({
+    prompt: params.request.prompt,
+    senderId: params.senderId,
+    senderEmail: params.senderEmail,
+    startAt: startAtIso,
+    maxRecipients,
+    leads: requestLeadStrings,
+  });
 
-  let rawDraftText = "";
+  const loopResult = await runToolLoopWithFallback({
+    systemPrompt,
+    userPrompt,
+    tools: ROUTER_TOOLS,
+    executeTool,
+    maxTurns: MAX_TOOL_TURNS,
+    sleep: deps.sleep,
+    fetchFn: deps.fetchFn,
+    generateContent: deps.generateContent,
+  });
 
-  for (let turn = 0; turn < MAX_TOOL_TURNS; turn += 1) {
-    const response = await callWithGeminiRetry(
-      async (candidateModel) => {
-        model = candidateModel;
-        return generateContent({
-          model: candidateModel,
-          contents,
-          config: {
-            systemInstruction,
-            tools: [{ functionDeclarations: TOOL_DECLARATIONS }],
-          },
-        });
-      },
-      { models, sleep: deps.sleep },
-    );
+  let activeProvider = loopResult.provider;
+  let activeModel = loopResult.model;
+  let inputTokens = loopResult.inputTokens;
+  let outputTokens = loopResult.outputTokens;
 
-    inputTokens += response.usageMetadata?.promptTokenCount ?? 0;
-    outputTokens += response.usageMetadata?.candidatesTokenCount ?? 0;
-
-    const functionCalls = response.functionCalls;
-    if (functionCalls && functionCalls.length > 0) {
-      const modelContent = response.candidates?.[0]?.content ?? {
-        role: "model",
-        parts: functionCalls.map((fc) => ({ functionCall: fc })),
-      };
-      contents.push(modelContent);
-
-      const functionResponses = [];
-      for (const fc of functionCalls) {
-        const fnName = fc.name ?? "unknown";
-        const fnArgs = (fc.args ?? {}) as Record<string, unknown>;
-        const output = await executeTool(fnName, fnArgs);
-        functionResponses.push({
-          functionResponse: {
-            id: fc.id,
-            name: fnName,
-            response: { output },
-          },
-        });
-      }
-
-      contents.push({
-        role: "user",
-        parts: functionResponses,
-      });
-      continue;
-    }
-
-    rawDraftText = response.text ?? "";
-    break;
-  }
-
-  // If max tool turns elapsed without final text, request JSON summary explicitly
-  if (!rawDraftText.trim()) {
-    const summaryResponse = await callWithGeminiRetry(
-      async (candidateModel) => {
-        model = candidateModel;
-        return generateContent({
-          model: candidateModel,
-          contents: [
-            ...contents,
-            {
-              role: "user",
-              parts: [
-                {
-                  text: "Return the final campaign draft JSON object now matching all required fields.",
-                },
-              ],
-            },
-          ],
-          config: {
-            systemInstruction,
-            responseMimeType: "application/json",
-          },
-        });
-      },
-      { models, sleep: deps.sleep },
-    );
-    inputTokens += summaryResponse.usageMetadata?.promptTokenCount ?? 0;
-    outputTokens += summaryResponse.usageMetadata?.candidatesTokenCount ?? 0;
-    rawDraftText = summaryResponse.text ?? "";
-  }
-
-  function tryParseDraft(rawText: string): {
-    ok: true;
-    data: AgentCampaignDraft;
-  } | { ok: false; error: string } {
+  function tryParseDraft(rawText: string):
+    | { ok: true; data: AgentCampaignDraft }
+    | { ok: false; error: string } {
     try {
       const parsedJson: unknown = JSON.parse(stripJsonCodeFence(rawText));
       const validated = AgentCampaignDraftSchema.safeParse(parsedJson);
@@ -451,38 +351,29 @@ After calling the tools, respond ONLY with a valid JSON object matching this exa
     }
   }
 
-  let draftResult = tryParseDraft(rawDraftText);
+  let draftResult = tryParseDraft(loopResult.finalText);
 
   // 1 automatic repair retry if JSON / Zod validation fails
   if (!draftResult.ok) {
-    const validationError = draftResult.error;
-    const repairResponse = await callWithGeminiRetry(
-      async (candidateModel) => {
-        model = candidateModel;
-        return generateContent({
-          model: candidateModel,
-          contents: [
-            ...contents,
-            {
-              role: "user",
-              parts: [
-                {
-                  text: `Your previous response failed JSON/schema validation: ${validationError}. Return ONLY a valid JSON object conforming to AgentCampaignDraftSchema.`,
-                },
-              ],
-            },
-          ],
-          config: {
-            systemInstruction,
-            responseMimeType: "application/json",
-          },
-        });
-      },
-      { models, sleep: deps.sleep },
-    );
-    inputTokens += repairResponse.usageMetadata?.promptTokenCount ?? 0;
-    outputTokens += repairResponse.usageMetadata?.candidatesTokenCount ?? 0;
-    draftResult = tryParseDraft(repairResponse.text ?? "");
+    try {
+      const repair = await generateStructuredJson({
+        systemPrompt,
+        userPrompt: `Original request: ${userPrompt}\n\nTool outputs: ${JSON.stringify(loopResult.toolTrace)}\n\nYour previous draft failed JSON/schema validation (${draftResult.error}). Return ONLY a valid JSON object matching AgentCampaignDraftSchema.`,
+        schema: AgentCampaignDraftSchema,
+        task: "plan",
+        maxAttemptsPerModel: 1,
+        sleep: deps.sleep,
+        fetchFn: deps.fetchFn,
+        generateContent: deps.generateContent,
+      });
+      activeProvider = repair.provider;
+      activeModel = repair.model;
+      inputTokens += repair.inputTokens;
+      outputTokens += repair.outputTokens;
+      draftResult = { ok: true, data: repair.data };
+    } catch {
+      // Keep failed draftResult so deterministic fallback runs cleanly
+    }
   }
 
   const finalDraft: AgentCampaignDraft = draftResult.ok
@@ -512,11 +403,13 @@ After calling the tools, respond ONLY with a valid JSON object matching this exa
         schedulePreview: latestPreview,
       };
 
-  const estimatedCostUsd = estimateGeminiCostUsd(
-    model,
+  const estimatedCostUsd = estimateProviderCostUsd(
+    activeProvider,
+    activeModel,
     inputTokens,
     outputTokens,
   );
+  const storedModelName = `${activeProvider}:${activeModel}`;
 
   const inserted = await deps.pool.query<AgentRunRow>(
     `INSERT INTO agent_runs (
@@ -536,8 +429,8 @@ After calling the tools, respond ONLY with a valid JSON object matching this exa
     [
       params.userId,
       params.request.prompt,
-      model,
-      JSON.stringify(toolTrace),
+      storedModelName,
+      JSON.stringify(loopResult.toolTrace),
       JSON.stringify(finalDraft),
       inputTokens,
       outputTokens,

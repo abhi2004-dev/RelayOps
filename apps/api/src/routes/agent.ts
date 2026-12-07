@@ -44,6 +44,7 @@ export interface AgentRouterDeps {
   redis: Pick<Redis, "get">;
   enqueueEmailJob?: EnqueueEmailJobFn;
   generateContent?: GenerateContentFn;
+  fetchFn?: typeof fetch;
 }
 
 export function createAgentRouter(deps: AgentRouterDeps): Router {
@@ -95,6 +96,7 @@ export function createAgentRouter(deps: AgentRouterDeps): Router {
             pool: deps.pool,
             redis: deps.redis,
             generateContent: deps.generateContent,
+            fetchFn: deps.fetchFn,
           },
           {
             userId: resolvedUser.userId,
@@ -327,6 +329,7 @@ export function createAgentRouter(deps: AgentRouterDeps): Router {
 
         const classified = await classifyReply(parsed.data, {
           generateContent: deps.generateContent,
+          fetchFn: deps.fetchFn,
         });
 
         const inserted = await deps.pool.query<AgentRunRow>(

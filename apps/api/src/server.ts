@@ -120,6 +120,7 @@ export function createApp(deps: {
   enqueueEmailJob?: EnqueueEmailJobFn;
   getQueueCounts?: () => Promise<Record<string, number>>;
   generateContent?: GenerateContentFn;
+  fetchFn?: typeof fetch;
 }): Express {
   const app = express();
 
@@ -174,6 +175,7 @@ export function createApp(deps: {
       redis: deps.redis,
       enqueueEmailJob: deps.enqueueEmailJob,
       generateContent: deps.generateContent,
+      fetchFn: deps.fetchFn,
     }),
   );
 

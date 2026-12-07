@@ -79,12 +79,23 @@ async function main(): Promise<void> {
 
   const misclassified: MisclassifiedCase[] = [];
   const errors: EvalCaseError[] = [];
+  const providerModelCounts: Record<string, number> = {};
   let correctCount = 0;
   let totalInputTokens = 0;
   let totalOutputTokens = 0;
   let totalLatencyMs = 0;
   let totalCostUsd = 0;
   let modelUsed = "";
+
+  const providerOrder = (process.env.LLM_PROVIDER_ORDER || "groq,gemini")
+    .split(",")
+    .map((p) => p.trim().toLowerCase())
+    .filter(Boolean);
+  const usingGroqFreeTier =
+    Boolean(process.env.GROQ_API_KEY?.trim()) &&
+    providerOrder.includes("groq") &&
+    (providerOrder[0] === "groq" || !process.env.GEMINI_API_KEY?.trim());
+  const interCasePauseMs = usingGroqFreeTier ? 2200 : 500;
 
   for (let i = 0; i < dataset.length; i += 1) {
     const item = dataset[i];
@@ -96,6 +107,8 @@ async function main(): Promise<void> {
       const latencyMs = Date.now() - started;
 
       modelUsed = output.model;
+      providerModelCounts[output.model] =
+        (providerModelCounts[output.model] ?? 0) + 1;
       totalLatencyMs += latencyMs;
       totalInputTokens += output.inputTokens;
       totalOutputTokens += output.outputTokens;
@@ -127,7 +140,7 @@ async function main(): Promise<void> {
     }
 
     if (i < dataset.length - 1) {
-      await sleep(500);
+      await sleep(interCasePauseMs);
     }
   }
 
@@ -151,9 +164,16 @@ async function main(): Promise<void> {
     }),
   );
 
+  const primaryProviderModel =
+    Object.entries(providerModelCounts).sort((a, b) => b[1] - a[1])[0]?.[0] ||
+    modelUsed ||
+    "unknown";
+
   const report = {
     timestamp: new Date().toISOString(),
-    model: modelUsed || "unknown",
+    model: primaryProviderModel,
+    providersUsed: providerModelCounts,
+    interCasePauseMs,
     totalCases,
     correctCount,
     errorCount: errors.length,
@@ -175,7 +195,9 @@ async function main(): Promise<void> {
   fs.writeFileSync(reportPath, JSON.stringify(report, null, 2), "utf8");
 
   console.log("\n=== RelayOps Reply Triage Eval Report ===");
-  console.log(`Model:            ${report.model}`);
+  console.log(`Provider / Model: ${report.model}`);
+  console.log(`Providers Used:   ${JSON.stringify(providerModelCounts)}`);
+  console.log(`Pacing Delay:     ${interCasePauseMs} ms`);
   console.log(
     `Overall Accuracy: ${(accuracy * 100).toFixed(1)}% (${correctCount}/${totalCases}) [min: ${(minAccuracy * 100).toFixed(1)}%]`,
   );

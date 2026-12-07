@@ -37,7 +37,9 @@ jobs:
 
       - name: Run reply triage eval suite
         env:
+          GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          LLM_PROVIDER_ORDER: groq,gemini
         run: npm run eval:replies --workspace=apps/api
 
       - name: Upload eval report artifact
