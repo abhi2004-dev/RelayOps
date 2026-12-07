@@ -10,7 +10,7 @@ import { runMigrations } from "./db/migrate";
 import { createPgPool } from "./db/pool";
 import { loadEnv } from "./lib/env";
 import { logger } from "./lib/logger";
-import { createRedisClient } from "./lib/redis";
+import { createBullMQConnection, createRedisClient } from "./lib/redis";
 import {
   EMAIL_QUEUE_NAME,
   closeEmailQueue,
@@ -229,12 +229,8 @@ async function bootWorker(): Promise<void> {
   const minDelayMs = parsePositiveInt(process.env.MIN_DELAY_MS, 2000);
 
   const pool = createPgPool();
-  const rateLimitRedis = createRedisClient(undefined, {
-    maxRetriesPerRequest: null,
-  });
-  const workerConnection = createRedisClient(undefined, {
-    maxRetriesPerRequest: null,
-  });
+  const rateLimitRedis = createRedisClient();
+  const workerConnection = createBullMQConnection();
 
   await runMigrations(pool);
   await reconcileScheduledJobs({ pool });

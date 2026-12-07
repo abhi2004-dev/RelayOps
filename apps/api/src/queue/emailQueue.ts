@@ -1,5 +1,7 @@
 import { Queue, type ConnectionOptions } from "bullmq";
-import { createRedisClient } from "../lib/redis";
+import { createBullMQConnection } from "../lib/redis";
+
+export { createBullMQConnection };
 
 export const EMAIL_QUEUE_NAME = "email-delivery";
 
@@ -7,10 +9,7 @@ export interface EmailDeliveryJobData {
   emailJobId: string;
 }
 
-const queueConnection = createRedisClient(undefined, {
-  lazyConnect: true,
-  maxRetriesPerRequest: null,
-});
+const queueConnection = createBullMQConnection();
 
 export const emailQueue = new Queue<EmailDeliveryJobData>(EMAIL_QUEUE_NAME, {
   connection: queueConnection as unknown as ConnectionOptions,
