@@ -6,20 +6,26 @@ import {
   type EnqueueEmailJobFn,
 } from "./emailQueue";
 
+export interface ReconcileJobHandle {
+  getState: () => Promise<string>;
+  remove: () => Promise<void>;
+}
+
 export interface ReconcileDeps {
   pool: Pool;
-  getJob?: (jobId: string) => Promise<unknown>;
+  getJob?: (jobId: string) => Promise<ReconcileJobHandle | undefined | null>;
   enqueueEmailJob?: EnqueueEmailJobFn;
 }
 
 export interface ReconcileSummary {
   recoveredCount: number;
   reEnqueuedCount: number;
+  removedFailedCount: number;
 }
 
 /**
- * Recovers stale 'processing' rows (where SMTP send never completed) and ensures
- * every 'scheduled' email_jobs row has a corresponding job in BullMQ.
+ * Recovers stale 'processing' rows (where SMTP send never completed within 90s)
+ * and ensures every 'scheduled' email_jobs row has a live job in BullMQ.
  */
 export async function reconcileScheduledJobs(
   deps: ReconcileDeps,
@@ -33,10 +39,11 @@ export async function reconcileScheduledJobs(
          updated_at = NOW()
      WHERE status = 'processing'
        AND message_id IS NULL
-       AND updated_at < NOW() - INTERVAL '5 minutes'
+       AND updated_at < NOW() - INTERVAL '90 seconds'
      RETURNING id`,
   );
-  const recoveredCount = staleResetResult.rowCount ?? staleResetResult.rows.length;
+  const recoveredCount =
+    staleResetResult.rowCount ?? staleResetResult.rows.length;
 
   const scheduledResult = await deps.pool.query<{
     id: string;
@@ -49,25 +56,42 @@ export async function reconcileScheduledJobs(
   );
 
   let reEnqueuedCount = 0;
+  let removedFailedCount = 0;
+
   for (const row of scheduledResult.rows) {
     const existing = await getJob(row.id);
+
     if (!existing) {
       await enqueue({
         id: row.id,
         scheduledAt: new Date(row.scheduled_at),
       });
       reEnqueuedCount += 1;
+      continue;
     }
+
+    const state = await existing.getState();
+    if (state === "failed") {
+      await existing.remove();
+      removedFailedCount += 1;
+      await enqueue({
+        id: row.id,
+        scheduledAt: new Date(row.scheduled_at),
+      });
+      reEnqueuedCount += 1;
+    }
+    // Leave 'waiting', 'delayed', 'active', 'prioritized', etc. untouched
   }
 
   logger.info(
     {
       recoveredCount,
       reEnqueuedCount,
+      removedFailedCount,
       scheduledScanned: scheduledResult.rows.length,
     },
-    "Completed email job boot reconciliation",
+    "Completed email job reconciliation sweep",
   );
 
-  return { recoveredCount, reEnqueuedCount };
+  return { recoveredCount, reEnqueuedCount, removedFailedCount };
 }

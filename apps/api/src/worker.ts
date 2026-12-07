@@ -251,6 +251,46 @@ export function createEmailJobProcessor(deps: EmailProcessorDeps) {
   };
 }
 
+const RECONCILE_INTERVAL_MS = 60_000;
+
+export interface SequentialShutdownDeps {
+  stopSweeper: () => void;
+  closeWorker: () => Promise<void>;
+  closeMailer: () => Promise<void>;
+  closeEmailQueue: () => Promise<void>;
+  closeWorkerRedis: () => Promise<void>;
+  closeRateLimitRedis: () => Promise<void>;
+  closePool: () => Promise<void>;
+}
+
+/**
+ * Tears down worker dependencies strictly in order so active SMTP/DB work
+ * drains cleanly before connections close.
+ */
+export async function runSequentialShutdown(
+  deps: SequentialShutdownDeps,
+): Promise<void> {
+  deps.stopSweeper();
+  await deps.closeWorker().catch((err) => {
+    workerLogger.warn({ err }, "Error closing BullMQ worker");
+  });
+  await deps.closeMailer().catch((err) => {
+    workerLogger.warn({ err }, "Error closing SMTP mailer");
+  });
+  await deps.closeEmailQueue().catch((err) => {
+    workerLogger.warn({ err }, "Error closing BullMQ emailQueue");
+  });
+  await deps.closeWorkerRedis().catch((err) => {
+    workerLogger.warn({ err }, "Error closing BullMQ worker Redis connection");
+  });
+  await deps.closeRateLimitRedis().catch((err) => {
+    workerLogger.warn({ err }, "Error closing rate-limiter Redis connection");
+  });
+  await deps.closePool().catch((err) => {
+    workerLogger.warn({ err }, "Error closing PostgreSQL pool");
+  });
+}
+
 async function bootWorker(): Promise<void> {
   const concurrency = parsePositiveInt(process.env.WORKER_CONCURRENCY, 5);
   const minDelayMs = parsePositiveInt(process.env.MIN_DELAY_MS, 2000);
@@ -292,25 +332,54 @@ async function bootWorker(): Promise<void> {
   });
 
   await worker.waitUntilReady();
+
+  let isSweeping = false;
+  const sweepTimer = setInterval(() => {
+    if (isSweeping) return;
+    isSweeping = true;
+    reconcileScheduledJobs({ pool })
+      .catch((err) => {
+        workerLogger.warn(
+          { err: err instanceof Error ? err.message : String(err) },
+          "Periodic stale-job reconciliation sweep failed",
+        );
+      })
+      .finally(() => {
+        isSweeping = false;
+      });
+  }, RECONCILE_INTERVAL_MS);
+
   workerLogger.info(
-    { concurrency, minDelayMs, queue: EMAIL_QUEUE_NAME },
+    {
+      concurrency,
+      minDelayMs,
+      reconcileIntervalMs: RECONCILE_INTERVAL_MS,
+      queue: EMAIL_QUEUE_NAME,
+    },
     "RelayOps worker booted",
   );
 
-  let shuttingDown = false;
+  let isShuttingDown = false;
   const shutdown = async (signal: NodeJS.Signals) => {
-    if (shuttingDown) return;
-    shuttingDown = true;
+    if (isShuttingDown) return;
+    isShuttingDown = true;
     workerLogger.info({ signal }, "Shutting down RelayOps worker");
 
-    await Promise.allSettled([
-      worker.close(),
-      closeEmailQueue(),
-      closeMailer(),
-      rateLimitRedis.quit().catch(() => rateLimitRedis.disconnect()),
-      workerConnection.quit().catch(() => workerConnection.disconnect()),
-      pool.end(),
-    ]);
+    await runSequentialShutdown({
+      stopSweeper: () => clearInterval(sweepTimer),
+      closeWorker: () => worker.close(),
+      closeMailer,
+      closeEmailQueue,
+      closeWorkerRedis: () =>
+        workerConnection.quit().then(() => undefined).catch(() => {
+          workerConnection.disconnect();
+        }),
+      closeRateLimitRedis: () =>
+        rateLimitRedis.quit().then(() => undefined).catch(() => {
+          rateLimitRedis.disconnect();
+        }),
+      closePool: () => pool.end(),
+    });
 
     process.exit(0);
   };
