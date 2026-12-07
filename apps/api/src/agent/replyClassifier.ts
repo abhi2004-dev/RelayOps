@@ -7,8 +7,10 @@ import {
   createGeminiClient,
   estimateGeminiCostUsd,
   getGeminiEvalModel,
+  getGeminiFallbackModel,
   type GenerateContentFn,
 } from "./gemini";
+import { callWithGeminiRetry } from "./geminiRetry";
 
 const CONFIDENCE_GATE_THRESHOLD = 0.75;
 
@@ -61,9 +63,13 @@ export interface ClassifyReplyOutput {
 
 export async function classifyReply(
   input: { replyText: string; senderEmail?: string },
-  deps: { generateContent?: GenerateContentFn } = {},
+  deps: { generateContent?: GenerateContentFn; sleep?: (ms: number) => Promise<void> } = {},
 ): Promise<ClassifyReplyOutput> {
-  const model = getGeminiEvalModel();
+  const models = [
+    getGeminiEvalModel(),
+    getGeminiFallbackModel(),
+    "gemini-3.1-flash-lite",
+  ];
   const generateContent: GenerateContentFn =
     deps.generateContent ??
     ((req) => createGeminiClient().models.generateContent(req));
@@ -72,21 +78,27 @@ export async function classifyReply(
     ? `Sender: ${input.senderEmail}\nReply:\n${input.replyText}`
     : `Reply:\n${input.replyText}`;
 
-  const response = await generateContent({
-    model,
-    contents: [{ role: "user", parts: [{ text: userPrompt }] }],
-    config: {
-      systemInstruction: SYSTEM_INSTRUCTION,
-      responseMimeType: "application/json",
-      responseSchema: REPLY_TRIAGE_RESPONSE_SCHEMA,
-      temperature: 0,
+  let modelUsed = models[0];
+  const response = await callWithGeminiRetry(
+    async (model) => {
+      modelUsed = model;
+      return generateContent({
+        model,
+        contents: [{ role: "user", parts: [{ text: userPrompt }] }],
+        config: {
+          systemInstruction: SYSTEM_INSTRUCTION,
+          responseMimeType: "application/json",
+          responseSchema: REPLY_TRIAGE_RESPONSE_SCHEMA,
+        },
+      });
     },
-  });
+    { models, sleep: deps.sleep },
+  );
 
   const inputTokens = response.usageMetadata?.promptTokenCount ?? 0;
   const outputTokens = response.usageMetadata?.candidatesTokenCount ?? 0;
   const estimatedCostUsd = estimateGeminiCostUsd(
-    model,
+    modelUsed,
     inputTokens,
     outputTokens,
   );
@@ -102,7 +114,7 @@ export async function classifyReply(
 
   return {
     result: finalResult,
-    model,
+    model: modelUsed,
     inputTokens,
     outputTokens,
     estimatedCostUsd,

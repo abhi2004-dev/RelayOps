@@ -21,6 +21,13 @@ interface MisclassifiedCase {
   replyText: string;
 }
 
+interface EvalCaseError {
+  id: string;
+  expected: ReplyTriageLabel;
+  error: string;
+  replyText: string;
+}
+
 const LABELS: ReplyTriageLabel[] = [
   "interested",
   "not_interested",
@@ -71,6 +78,7 @@ async function main(): Promise<void> {
   };
 
   const misclassified: MisclassifiedCase[] = [];
+  const errors: EvalCaseError[] = [];
   let correctCount = 0;
   let totalInputTokens = 0;
   let totalOutputTokens = 0;
@@ -81,31 +89,45 @@ async function main(): Promise<void> {
   for (let i = 0; i < dataset.length; i += 1) {
     const item = dataset[i];
     const started = Date.now();
-    const output = await classifyReply({ replyText: item.replyText });
-    const latencyMs = Date.now() - started;
-
-    modelUsed = output.model;
-    totalLatencyMs += latencyMs;
-    totalInputTokens += output.inputTokens;
-    totalOutputTokens += output.outputTokens;
-    totalCostUsd += output.estimatedCostUsd;
-
     perClassTotals[item.expectedLabel].total += 1;
-    if (output.result.label === item.expectedLabel) {
-      correctCount += 1;
-      perClassTotals[item.expectedLabel].correct += 1;
-    } else {
-      misclassified.push({
+
+    try {
+      const output = await classifyReply({ replyText: item.replyText });
+      const latencyMs = Date.now() - started;
+
+      modelUsed = output.model;
+      totalLatencyMs += latencyMs;
+      totalInputTokens += output.inputTokens;
+      totalOutputTokens += output.outputTokens;
+      totalCostUsd += output.estimatedCostUsd;
+
+      if (output.result.label === item.expectedLabel) {
+        correctCount += 1;
+        perClassTotals[item.expectedLabel].correct += 1;
+      } else {
+        misclassified.push({
+          id: item.id,
+          expected: item.expectedLabel,
+          predicted: output.result.label,
+          confidence: output.result.confidence,
+          replyText: item.replyText,
+        });
+      }
+    } catch (err) {
+      const latencyMs = Date.now() - started;
+      totalLatencyMs += latencyMs;
+      const errMessage = err instanceof Error ? err.message : String(err);
+      errors.push({
         id: item.id,
         expected: item.expectedLabel,
-        predicted: output.result.label,
-        confidence: output.result.confidence,
+        error: errMessage,
         replyText: item.replyText,
       });
+      console.warn(`[eval] Case ${item.id} failed: ${errMessage}`);
     }
 
     if (i < dataset.length - 1) {
-      await sleep(300);
+      await sleep(500);
     }
   }
 
@@ -131,14 +153,16 @@ async function main(): Promise<void> {
 
   const report = {
     timestamp: new Date().toISOString(),
-    model: modelUsed,
+    model: modelUsed || "unknown",
     totalCases,
     correctCount,
+    errorCount: errors.length,
     accuracy: Number(accuracy.toFixed(4)),
     minAccuracyThreshold: minAccuracy,
     passed: accuracy >= minAccuracy,
     perClass: perClassSummary,
     misclassified,
+    errors,
     tokens: {
       input: totalInputTokens,
       output: totalOutputTokens,

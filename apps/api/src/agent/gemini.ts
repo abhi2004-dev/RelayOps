@@ -5,7 +5,8 @@ import {
 } from "@google/genai";
 
 export const DEFAULT_GEMINI_MODEL = "gemini-3.6-flash";
-export const DEFAULT_GEMINI_EVAL_MODEL = "gemini-3.5-flash-lite";
+export const DEFAULT_GEMINI_EVAL_MODEL = "gemini-3.6-flash";
+export const DEFAULT_GEMINI_FALLBACK_MODEL = "gemini-3.8-flash";
 
 export class AgentConfigError extends Error {
   constructor(message: string) {
@@ -38,6 +39,12 @@ export function getGeminiModel(): string {
 
 export function getGeminiEvalModel(): string {
   return process.env.GEMINI_EVAL_MODEL?.trim() || DEFAULT_GEMINI_EVAL_MODEL;
+}
+
+export function getGeminiFallbackModel(): string {
+  return (
+    process.env.GEMINI_FALLBACK_MODEL?.trim() || DEFAULT_GEMINI_FALLBACK_MODEL
+  );
 }
 
 export function createGeminiClient(): GoogleGenAI {

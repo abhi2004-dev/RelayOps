@@ -19,10 +19,12 @@ import { getRateLimitWindowInfo } from "../queue/rateLimiter";
 import {
   createGeminiClient,
   estimateGeminiCostUsd,
+  getGeminiFallbackModel,
   getGeminiModel,
   AgentQuotaExceededError,
   type GenerateContentFn,
 } from "./gemini";
+import { callWithGeminiRetry } from "./geminiRetry";
 
 const MAX_TOOL_TURNS = 5;
 const HOUR_MS = 3_600_000;
@@ -150,6 +152,7 @@ export interface CampaignAgentDeps {
   pool: Pool;
   redis: Pick<Redis, "get">;
   generateContent?: GenerateContentFn;
+  sleep?: (ms: number) => Promise<void>;
 }
 
 export async function planCampaignWithAgent(
@@ -180,7 +183,12 @@ export async function planCampaignWithAgent(
     throw new AgentQuotaExceededError(usedTokens, maxDailyTokens);
   }
 
-  const model = getGeminiModel();
+  const models = [
+    getGeminiModel(),
+    getGeminiFallbackModel(),
+    "gemini-3.5-flash-lite",
+  ];
+  let model = models[0];
   const generateContent: GenerateContentFn =
     deps.generateContent ??
     ((req) => createGeminiClient().models.generateContent(req));
@@ -342,15 +350,20 @@ After calling the tools, respond ONLY with a valid JSON object matching this exa
   let rawDraftText = "";
 
   for (let turn = 0; turn < MAX_TOOL_TURNS; turn += 1) {
-    const response = await generateContent({
-      model,
-      contents,
-      config: {
-        systemInstruction,
-        tools: [{ functionDeclarations: TOOL_DECLARATIONS }],
-        temperature: 0.2,
+    const response = await callWithGeminiRetry(
+      async (candidateModel) => {
+        model = candidateModel;
+        return generateContent({
+          model: candidateModel,
+          contents,
+          config: {
+            systemInstruction,
+            tools: [{ functionDeclarations: TOOL_DECLARATIONS }],
+          },
+        });
       },
-    });
+      { models, sleep: deps.sleep },
+    );
 
     inputTokens += response.usageMetadata?.promptTokenCount ?? 0;
     outputTokens += response.usageMetadata?.candidatesTokenCount ?? 0;
@@ -390,25 +403,30 @@ After calling the tools, respond ONLY with a valid JSON object matching this exa
 
   // If max tool turns elapsed without final text, request JSON summary explicitly
   if (!rawDraftText.trim()) {
-    const summaryResponse = await generateContent({
-      model,
-      contents: [
-        ...contents,
-        {
-          role: "user",
-          parts: [
+    const summaryResponse = await callWithGeminiRetry(
+      async (candidateModel) => {
+        model = candidateModel;
+        return generateContent({
+          model: candidateModel,
+          contents: [
+            ...contents,
             {
-              text: "Return the final campaign draft JSON object now matching all required fields.",
+              role: "user",
+              parts: [
+                {
+                  text: "Return the final campaign draft JSON object now matching all required fields.",
+                },
+              ],
             },
           ],
-        },
-      ],
-      config: {
-        systemInstruction,
-        responseMimeType: "application/json",
-        temperature: 0.1,
+          config: {
+            systemInstruction,
+            responseMimeType: "application/json",
+          },
+        });
       },
-    });
+      { models, sleep: deps.sleep },
+    );
     inputTokens += summaryResponse.usageMetadata?.promptTokenCount ?? 0;
     outputTokens += summaryResponse.usageMetadata?.candidatesTokenCount ?? 0;
     rawDraftText = summaryResponse.text ?? "";
@@ -437,25 +455,31 @@ After calling the tools, respond ONLY with a valid JSON object matching this exa
 
   // 1 automatic repair retry if JSON / Zod validation fails
   if (!draftResult.ok) {
-    const repairResponse = await generateContent({
-      model,
-      contents: [
-        ...contents,
-        {
-          role: "user",
-          parts: [
+    const validationError = draftResult.error;
+    const repairResponse = await callWithGeminiRetry(
+      async (candidateModel) => {
+        model = candidateModel;
+        return generateContent({
+          model: candidateModel,
+          contents: [
+            ...contents,
             {
-              text: `Your previous response failed JSON/schema validation: ${draftResult.error}. Return ONLY a valid JSON object conforming to AgentCampaignDraftSchema.`,
+              role: "user",
+              parts: [
+                {
+                  text: `Your previous response failed JSON/schema validation: ${validationError}. Return ONLY a valid JSON object conforming to AgentCampaignDraftSchema.`,
+                },
+              ],
             },
           ],
-        },
-      ],
-      config: {
-        systemInstruction,
-        responseMimeType: "application/json",
-        temperature: 0,
+          config: {
+            systemInstruction,
+            responseMimeType: "application/json",
+          },
+        });
       },
-    });
+      { models, sleep: deps.sleep },
+    );
     inputTokens += repairResponse.usageMetadata?.promptTokenCount ?? 0;
     outputTokens += repairResponse.usageMetadata?.candidatesTokenCount ?? 0;
     draftResult = tryParseDraft(repairResponse.text ?? "");
