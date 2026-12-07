@@ -15,6 +15,14 @@ export interface SendEmailResult {
 
 let transporterPromise: Promise<Transporter> | null = null;
 
+const POOL_OPTIONS = {
+  pool: true,
+  maxConnections: 1,
+  maxMessages: 100,
+  rateDelta: 1000,
+  rateLimit: 2,
+} as const;
+
 async function buildTransporter(): Promise<Transporter> {
   const smtpUser = process.env.SMTP_USER?.trim();
 
@@ -23,9 +31,10 @@ async function buildTransporter(): Promise<Transporter> {
     const host = process.env.SMTP_HOST?.trim() || "smtp.ethereal.email";
     const pass = process.env.SMTP_PASS ?? "";
 
-    logger.info({ host, port, user: smtpUser }, "Configured SMTP transporter");
+    logger.info({ host, port, user: smtpUser }, "Configured pooled SMTP transporter");
 
     return nodemailer.createTransport({
+      ...POOL_OPTIONS,
       host,
       port,
       secure: port === 465,
@@ -39,10 +48,11 @@ async function buildTransporter(): Promise<Transporter> {
   const testAccount = await nodemailer.createTestAccount();
   logger.info(
     { host: testAccount.smtp.host, port: testAccount.smtp.port, user: testAccount.user },
-    "SMTP_USER not set; initialized Nodemailer Ethereal test account",
+    "SMTP_USER not set; initialized pooled Nodemailer Ethereal test account",
   );
 
   return nodemailer.createTransport({
+    ...POOL_OPTIONS,
     host: testAccount.smtp.host,
     port: testAccount.smtp.port,
     secure: testAccount.smtp.secure,

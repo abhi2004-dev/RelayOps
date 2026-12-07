@@ -1,5 +1,23 @@
 import type { Pool, PoolClient } from "pg";
+import { z } from "zod";
 import { logger } from "../lib/logger";
+
+const EmailAddressSchema = z.string().trim().email();
+
+/**
+ * Validates that a candidate email string is a valid email address and not a
+ * template placeholder containing angle brackets (< or >).
+ */
+export function isValidSenderEmail(
+  value: string | undefined,
+): value is string {
+  if (!value) return false;
+  const trimmed = value.trim();
+  if (trimmed.includes("<") || trimmed.includes(">")) {
+    return false;
+  }
+  return EmailAddressSchema.safeParse(trimmed).success;
+}
 
 const MIGRATION_LOCK_KEY = 4_815_162_342;
 
@@ -107,18 +125,54 @@ async function seedDefaults(client: PoolClient): Promise<void> {
     logger.info({ email: "demo@relayops.local" }, "Seeded default user");
   }
 
-  const existingSender = await client.query<{ id: string }>(
-    "SELECT id FROM senders LIMIT 1",
+  const rawSmtpUser = process.env.SMTP_USER;
+  const validSmtpEmail = isValidSenderEmail(rawSmtpUser)
+    ? rawSmtpUser.trim()
+    : null;
+
+  if (rawSmtpUser && !validSmtpEmail) {
+    logger.warn(
+      { smtpUser: rawSmtpUser },
+      "Ignoring invalid or placeholder SMTP_USER during sender seeding",
+    );
+  }
+
+  const existingSender = await client.query<{ id: string; email: string }>(
+    "SELECT id, email FROM senders ORDER BY created_at ASC LIMIT 1",
   );
 
   if (existingSender.rows.length === 0) {
-    const senderEmail = process.env.SMTP_USER || "sender@relayops.local";
+    const senderEmail = validSmtpEmail ?? "sender@relayops.local";
     await client.query(
       `INSERT INTO senders (user_id, email, name)
        VALUES ($1, $2, $3)`,
       [defaultUserId, senderEmail, "Default Sender"],
     );
     logger.info({ email: senderEmail }, "Seeded default sender");
+  } else {
+    const currentSender = existingSender.rows[0];
+    const isStaleOrInvalid =
+      currentSender.email === "sender@relayops.local" ||
+      !isValidSenderEmail(currentSender.email);
+
+    if (
+      isStaleOrInvalid &&
+      validSmtpEmail &&
+      currentSender.email !== validSmtpEmail
+    ) {
+      await client.query("UPDATE senders SET email = $1 WHERE id = $2", [
+        validSmtpEmail,
+        currentSender.id,
+      ]);
+      logger.info(
+        {
+          senderId: currentSender.id,
+          previousEmail: currentSender.email,
+          email: validSmtpEmail,
+        },
+        "Synced default sender email from SMTP_USER",
+      );
+    }
   }
 }
 

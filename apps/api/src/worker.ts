@@ -18,6 +18,7 @@ import {
 } from "./queue/emailQueue";
 import {
   checkAndConsumeHourlyLimit,
+  refundHourlyLimit,
   shouldNotifySlackRateLimit,
   type RateLimitCheckResult,
 } from "./queue/rateLimiter";
@@ -53,6 +54,11 @@ export interface EmailProcessorDeps {
     senderId: string,
     limit: number,
   ) => Promise<RateLimitCheckResult>;
+  refundHourlyLimit?: (
+    redis: Pick<Redis, "eval">,
+    senderId: string,
+    windowKey: string,
+  ) => Promise<number>;
   shouldNotifySlack?: (
     redis: Pick<Redis, "set">,
     senderId: string,
@@ -76,6 +82,7 @@ function formatFromAddress(email: string, name: string | null): string {
 export function createEmailJobProcessor(deps: EmailProcessorDeps) {
   const send = deps.sendEmail ?? sendEmail;
   const checkLimit = deps.checkHourlyLimit ?? checkAndConsumeHourlyLimit;
+  const refundLimit = deps.refundHourlyLimit ?? refundHourlyLimit;
   const shouldAlert = deps.shouldNotifySlack ?? shouldNotifySlackRateLimit;
   const alertSlack = deps.notifySlack ?? notifySlackRateLimit;
 
@@ -158,6 +165,11 @@ export function createEmailJobProcessor(deps: EmailProcessorDeps) {
     );
 
     if ((claimed.rowCount ?? claimed.rows.length) === 0) {
+      await refundLimit(
+        deps.redis,
+        record.sender_id,
+        rateResult.windowKey,
+      ).catch(() => {});
       return;
     }
 
@@ -193,6 +205,21 @@ export function createEmailJobProcessor(deps: EmailProcessorDeps) {
 
       return result;
     } catch (err) {
+      await refundLimit(
+        deps.redis,
+        record.sender_id,
+        rateResult.windowKey,
+      ).catch((refundErr: unknown) => {
+        workerLogger.warn(
+          {
+            err: refundErr instanceof Error ? refundErr.message : String(refundErr),
+            emailJobId,
+            windowKey: rateResult.windowKey,
+          },
+          "Best-effort hourly quota refund failed",
+        );
+      });
+
       const errorMessage =
         err instanceof Error ? err.message : String(err);
       const maxAttempts = job.opts.attempts ?? 1;

@@ -21,6 +21,15 @@ end
 return {1, newCount}
 `;
 
+export const REFUND_HOURLY_LIMIT_LUA = `
+local key = KEYS[1]
+local current = tonumber(redis.call('GET', key) or '0')
+if current > 0 then
+  return redis.call('DECR', key)
+end
+return 0
+`;
+
 export interface RateLimitCheckResult {
   allowed: boolean;
   currentCount: number;
@@ -85,6 +94,27 @@ export async function checkAndConsumeHourlyLimit(
     windowKey,
     nextHourStartMs,
   };
+}
+
+function resolveRateLimitKey(senderId: string, windowKey: string): string {
+  if (windowKey.startsWith("rate:")) {
+    return windowKey;
+  }
+  return `rate:${senderId}:${windowKey}`;
+}
+
+/**
+ * Atomically refunds 1 unit from a sender's hourly counter if current > 0.
+ * Used when an email fails before delivery so retries do not burn send quota.
+ */
+export async function refundHourlyLimit(
+  redis: Pick<Redis, "eval">,
+  senderId: string,
+  windowKey: string,
+): Promise<number> {
+  const key = resolveRateLimitKey(senderId, windowKey);
+  const nextCount = await redis.eval(REFUND_HOURLY_LIMIT_LUA, 1, key);
+  return Number(nextCount);
 }
 
 /**

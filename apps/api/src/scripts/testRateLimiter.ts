@@ -3,6 +3,7 @@ import Redis from "ioredis";
 import { loadEnv } from "../lib/env";
 import {
   checkAndConsumeHourlyLimit,
+  refundHourlyLimit,
   shouldNotifySlackRateLimit,
 } from "../queue/rateLimiter";
 
@@ -53,6 +54,22 @@ async function main(): Promise<void> {
     assert.equal(rejected.currentCount, limit);
     const rawHour1Count = await redis.get(rejected.windowKey);
     assert.equal(rawHour1Count, String(limit));
+
+    // 2b. Refund decrements by 1 and does not underflow below 0
+    const refundedCount = await refundHourlyLimit(
+      redis,
+      senderId,
+      rejected.windowKey,
+    );
+    assert.equal(refundedCount, limit - 1);
+    const reacquired = await checkAndConsumeHourlyLimit(
+      redis,
+      senderId,
+      limit,
+      hour1Ts + 1500,
+    );
+    assert.equal(reacquired.allowed, true);
+    assert.equal(reacquired.currentCount, limit);
 
     // 3. Slack notification dedupe must allow only once per sender + windowKey
     const slackKey = `slack_notified:${senderId}:${rejected.windowKey}`;
