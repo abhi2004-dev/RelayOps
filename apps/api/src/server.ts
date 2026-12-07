@@ -1,3 +1,7 @@
+import crypto from "node:crypto";
+import { createBullBoard } from "@bull-board/api";
+import { BullMQAdapter } from "@bull-board/api/bullMQAdapter";
+import { ExpressAdapter } from "@bull-board/express";
 import cors from "cors";
 import express, {
   type Express,
@@ -19,14 +23,71 @@ import { logger } from "./lib/logger";
 import { createRedisClient } from "./lib/redis";
 import {
   closeEmailQueue,
+  emailQueue,
   type EnqueueEmailJobFn,
 } from "./queue/emailQueue";
 import { createCampaignsRouter } from "./routes/campaigns";
 import { createEmailsRouter } from "./routes/emails";
+import { createSlackRouter } from "./routes/slack";
+import { createStatsRouter } from "./routes/stats";
+import { createUsersRouter } from "./routes/users";
 
 loadEnv();
 
 const HEALTH_TIMEOUT_MS = 2000;
+
+function timingSafeEqualString(a: string, b: string): boolean {
+  const hashA = crypto.createHash("sha256").update(a).digest();
+  const hashB = crypto.createHash("sha256").update(b).digest();
+  return crypto.timingSafeEqual(hashA, hashB);
+}
+
+export function bullBoardBasicAuth(
+  req: Request,
+  res: Response,
+  next: NextFunction,
+): void {
+  const expectedPass = process.env.BULL_BOARD_PASS?.trim();
+  if (!expectedPass) {
+    res.status(503).json({
+      error: "Bull Board is disabled because BULL_BOARD_PASS is not configured",
+    });
+    return;
+  }
+
+  const expectedUser = process.env.BULL_BOARD_USER?.trim() || "admin";
+  const authHeader = req.headers.authorization;
+
+  if (!authHeader || !/^Basic\s+/i.test(authHeader)) {
+    res.setHeader("WWW-Authenticate", 'Basic realm="RelayOps Bull Board"');
+    res.status(401).json({ error: "Unauthorized" });
+    return;
+  }
+
+  const encoded = authHeader.replace(/^Basic\s+/i, "").trim();
+  const decoded = Buffer.from(encoded, "base64").toString("utf8");
+  const separatorIndex = decoded.indexOf(":");
+
+  if (separatorIndex === -1) {
+    res.setHeader("WWW-Authenticate", 'Basic realm="RelayOps Bull Board"');
+    res.status(401).json({ error: "Unauthorized" });
+    return;
+  }
+
+  const suppliedUser = decoded.slice(0, separatorIndex);
+  const suppliedPass = decoded.slice(separatorIndex + 1);
+
+  if (
+    !timingSafeEqualString(suppliedUser, expectedUser) ||
+    !timingSafeEqualString(suppliedPass, expectedPass)
+  ) {
+    res.setHeader("WWW-Authenticate", 'Basic realm="RelayOps Bull Board"');
+    res.status(401).json({ error: "Unauthorized" });
+    return;
+  }
+
+  next();
+}
 
 async function checkWithTimeout(
   probe: () => Promise<unknown>,
@@ -55,6 +116,7 @@ export function createApp(deps: {
   pool: Pool;
   redis: Redis;
   enqueueEmailJob?: EnqueueEmailJobFn;
+  getQueueCounts?: () => Promise<Record<string, number>>;
 }): Express {
   const app = express();
 
@@ -92,6 +154,24 @@ export function createApp(deps: {
     }),
   );
   app.use("/api", createEmailsRouter({ pool: deps.pool }));
+  app.use("/api", createUsersRouter({ pool: deps.pool }));
+  app.use(
+    "/api",
+    createStatsRouter({
+      pool: deps.pool,
+      redis: deps.redis,
+      getQueueCounts: deps.getQueueCounts,
+    }),
+  );
+  app.use("/api", createSlackRouter({ pool: deps.pool }));
+
+  const serverAdapter = new ExpressAdapter();
+  serverAdapter.setBasePath("/admin/queues");
+  createBullBoard({
+    queues: [new BullMQAdapter(emailQueue)],
+    serverAdapter,
+  });
+  app.use("/admin/queues", bullBoardBasicAuth, serverAdapter.getRouter());
 
   app.use(
     (err: unknown, _req: Request, res: Response, _next: NextFunction) => {

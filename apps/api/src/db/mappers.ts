@@ -4,7 +4,25 @@ import type {
   EmailJob,
   EmailStatus,
   Sender,
+  SlackConnection,
+  User,
 } from "@relayops/shared";
+
+export interface UserRow {
+  id: string;
+  email: string;
+  name: string | null;
+  google_id: string | null;
+  created_at: Date | string;
+}
+
+export interface SlackConnectionRow {
+  id: string;
+  user_id: string;
+  webhook_url: string;
+  channel_name: string | null;
+  created_at: Date | string;
+}
 
 export interface SenderRow {
   id: string;
@@ -58,6 +76,28 @@ export interface EmailJobRow {
 
 function toIso(value: Date | string): string {
   return value instanceof Date ? value.toISOString() : new Date(value).toISOString();
+}
+
+export function mapUserRow(row: UserRow): User {
+  return {
+    id: row.id,
+    email: row.email,
+    name: row.name,
+    googleId: row.google_id,
+    createdAt: toIso(row.created_at),
+  };
+}
+
+export function mapSlackConnectionRow(
+  row: SlackConnectionRow,
+): SlackConnection {
+  return {
+    id: row.id,
+    userId: row.user_id,
+    webhookUrl: row.webhook_url,
+    channelName: row.channel_name,
+    createdAt: toIso(row.created_at),
+  };
 }
 
 export function mapSenderRow(row: SenderRow): Sender {

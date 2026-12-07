@@ -52,6 +52,9 @@ services:
     image: ghcr.io/abhi2004-dev/relayops-web:latest
     restart: unless-stopped
     env_file: .env
+    environment:
+      AUTH_TRUST_HOST: ${AUTH_TRUST_HOST:-true}
+      INTERNAL_API_URL: ${INTERNAL_API_URL:-http://api:4000}
     depends_on:
       - api
 

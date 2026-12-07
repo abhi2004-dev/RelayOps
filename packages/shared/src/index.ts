@@ -17,3 +17,13 @@ export {
   type CampaignWithCounts,
   type EmailJob,
 } from "./campaigns";
+
+export {
+  SyncUserSchema,
+  SaveSlackConnectionSchema,
+  type SyncUserInput,
+  type User,
+  type SaveSlackConnectionInput,
+  type SlackConnection,
+  type DashboardStats,
+} from "./dashboard";

@@ -15,6 +15,7 @@ import {
   enqueueEmailJob,
   type EnqueueEmailJobFn,
 } from "../queue/emailQueue";
+import { extractExplicitUserId } from "./userScope";
 
 export interface CampaignsRouterDeps {
   pool: Pool;
@@ -27,13 +28,27 @@ export function createCampaignsRouter(deps: CampaignsRouterDeps): Router {
 
   router.get(
     "/senders",
-    async (_req: Request, res: Response, next: NextFunction) => {
+    async (req: Request, res: Response, next: NextFunction) => {
       try {
-        const result = await deps.pool.query<SenderRow>(
-          `SELECT id, user_id, email, name, hourly_limit, created_at
-           FROM senders
-           ORDER BY created_at ASC`,
-        );
+        const explicit = extractExplicitUserId(req);
+        if (explicit.kind === "invalid") {
+          res.status(400).json({ error: "Invalid userId format; expected UUID" });
+          return;
+        }
+
+        const result = explicit.kind === "ok"
+          ? await deps.pool.query<SenderRow>(
+              `SELECT id, user_id, email, name, hourly_limit, created_at
+               FROM senders
+               WHERE user_id = $1
+               ORDER BY created_at ASC`,
+              [explicit.userId],
+            )
+          : await deps.pool.query<SenderRow>(
+              `SELECT id, user_id, email, name, hourly_limit, created_at
+               FROM senders
+               ORDER BY created_at ASC`,
+            );
 
         res.json({ senders: result.rows.map(mapSenderRow) });
       } catch (err) {
@@ -44,8 +59,17 @@ export function createCampaignsRouter(deps: CampaignsRouterDeps): Router {
 
   router.get(
     "/campaigns",
-    async (_req: Request, res: Response, next: NextFunction) => {
+    async (req: Request, res: Response, next: NextFunction) => {
       try {
+        const explicit = extractExplicitUserId(req);
+        if (explicit.kind === "invalid") {
+          res.status(400).json({ error: "Invalid userId format; expected UUID" });
+          return;
+        }
+
+        const whereClause = explicit.kind === "ok" ? "WHERE c.user_id = $1" : "";
+        const params = explicit.kind === "ok" ? [explicit.userId] : [];
+
         const result = await deps.pool.query<CampaignWithCountsRow>(
           `SELECT
              c.id,
@@ -66,8 +90,10 @@ export function createCampaignsRouter(deps: CampaignsRouterDeps): Router {
              COUNT(j.id) FILTER (WHERE j.status = 'failed')::int AS failed
            FROM campaigns c
            LEFT JOIN email_jobs j ON j.campaign_id = c.id
+           ${whereClause}
            GROUP BY c.id
            ORDER BY c.created_at DESC`,
+          params,
         );
 
         res.json({ campaigns: result.rows.map(mapCampaignWithCountsRow) });
