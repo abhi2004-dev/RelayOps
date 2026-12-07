@@ -104,6 +104,31 @@ const MIGRATIONS: Migration[] = [
         ON email_jobs USING GIN (search_vector);
     `,
   },
+  {
+    version: "002_agent_runs",
+    sql: `
+      CREATE TABLE IF NOT EXISTS agent_runs (
+        id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+        user_id UUID REFERENCES users(id) ON DELETE CASCADE,
+        run_type TEXT NOT NULL,
+        prompt TEXT NOT NULL,
+        model TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'pending_approval',
+        tool_trace JSONB NOT NULL DEFAULT '[]'::jsonb,
+        draft_payload JSONB,
+        input_tokens INT NOT NULL DEFAULT 0,
+        output_tokens INT NOT NULL DEFAULT 0,
+        estimated_cost_usd NUMERIC(10,6) NOT NULL DEFAULT 0,
+        campaign_id UUID REFERENCES campaigns(id) ON DELETE SET NULL,
+        error TEXT,
+        created_at TIMESTAMPTZ DEFAULT NOW(),
+        updated_at TIMESTAMPTZ DEFAULT NOW()
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_agent_runs_user_created
+        ON agent_runs (user_id, created_at DESC);
+    `,
+  },
 ];
 
 async function seedDefaults(client: PoolClient): Promise<void> {

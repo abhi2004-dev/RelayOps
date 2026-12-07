@@ -10,11 +10,13 @@ import {
   type Sender,
 } from "@relayops/shared";
 import { AppShell, type AppShellUser, type NavSection } from "./AppShell";
+import { CampaignAgentView } from "./CampaignAgentView";
 import { CampaignsView } from "./CampaignsView";
 import { ComposeCampaignModal } from "./ComposeCampaignModal";
 import { EmailDetailDrawer } from "./EmailDetailDrawer";
 import { EmailsView, type EmailTab } from "./EmailsView";
 import { KpiStrip } from "./KpiStrip";
+import { ReplyTriageView } from "./ReplyTriageView";
 import { SlackIntegrationModal } from "./SlackIntegrationModal";
 import { ToastContainer, type ToastItem } from "./ui/Toast";
 
@@ -234,7 +236,9 @@ export function DashboardClient({ user, onSignOut }: DashboardClientProps) {
       healthError={healthError}
     >
       <div className="space-y-6">
-        <KpiStrip stats={stats} loading={statsLoading} />
+        {activeSection === "emails" || activeSection === "campaigns" ? (
+          <KpiStrip stats={stats} loading={statsLoading} />
+        ) : null}
 
         {activeSection === "emails" ? (
           <EmailsView
@@ -251,7 +255,7 @@ export function DashboardClient({ user, onSignOut }: DashboardClientProps) {
             onSelectEmail={setSelectedEmail}
             onOpenCompose={() => setComposeOpen(true)}
           />
-        ) : (
+        ) : activeSection === "campaigns" ? (
           <CampaignsView
             campaigns={campaigns}
             loading={campaignsLoading}
@@ -261,6 +265,18 @@ export function DashboardClient({ user, onSignOut }: DashboardClientProps) {
             }}
             onOpenCompose={() => setComposeOpen(true)}
           />
+        ) : activeSection === "agent" ? (
+          <CampaignAgentView
+            senders={senders}
+            userId={resolvedUserId}
+            onCampaignScheduled={(jobCount) => {
+              pushToast("success", `Campaign scheduled: ${jobCount} emails queued`);
+              refreshAll();
+            }}
+            onToast={pushToast}
+          />
+        ) : (
+          <ReplyTriageView userId={resolvedUserId} onToast={pushToast} />
         )}
       </div>
 

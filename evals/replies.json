@@ -1,0 +1,182 @@
+[
+  {
+    "id": "int-01",
+    "expectedLabel": "interested",
+    "replyText": "Hi there, timing is actually pretty good. Can you send over pricing tiers and a 2-minute overview video before we book a call?",
+    "notes": "Direct pricing and overview request"
+  },
+  {
+    "id": "int-02",
+    "expectedLabel": "interested",
+    "replyText": "Curious how you handle per-domain warmup vs our current setup. Do you have 15 mins Thursday afternoon EST?",
+    "notes": "Technical question plus meeting slot proposal"
+  },
+  {
+    "id": "int-03",
+    "expectedLabel": "interested",
+    "replyText": "Looping in my co-founder Sarah (cc'd) — we've been looking to replace our existing sender stack next quarter. Let's set up an intro.",
+    "notes": "Positive intent with co-founder CC"
+  },
+  {
+    "id": "int-04",
+    "expectedLabel": "interested",
+    "replyText": "Interesting timing. Not ready to switch today, but send me a calendar link for early next week so we can walk through the API.",
+    "notes": "Subtle deferral with explicit calendar link request"
+  },
+  {
+    "id": "int-05",
+    "expectedLabel": "interested",
+    "replyText": "Yes, please share a sandbox demo or case study with B2B SaaS numbers. Happy to take a look.",
+    "notes": "Demo and case study request"
+  },
+  {
+    "id": "int-06",
+    "expectedLabel": "interested",
+    "replyText": "Can this integrate with HubSpot and Slack alerts out of the box? If so, I'd love to evaluate it with our RevOps lead.",
+    "notes": "Integration qualification with evaluation intent"
+  },
+  {
+    "id": "not-01",
+    "expectedLabel": "not_interested",
+    "replyText": "Thanks for reaching out, appreciate the note, but we built this internally and aren't looking for external tools right now.",
+    "notes": "Polite brush-off citing in-house build"
+  },
+  {
+    "id": "not-02",
+    "expectedLabel": "not_interested",
+    "replyText": "Looks solid, just not a priority for our team this half. Best of luck with the launch!",
+    "notes": "Polite not-a-priority decline"
+  },
+  {
+    "id": "not-03",
+    "expectedLabel": "not_interested",
+    "replyText": "We just renewed an annual contract with Smartlead last month so we're locked in for the year. Pass for now.",
+    "notes": "Existing vendor lock-in decline"
+  },
+  {
+    "id": "not-04",
+    "expectedLabel": "not_interested",
+    "replyText": "No thanks.",
+    "notes": "Short explicit decline without opt-out demand"
+  },
+  {
+    "id": "not-05",
+    "expectedLabel": "not_interested",
+    "replyText": "Appreciate the follow-up, however we have zero budget for new outbound software in FY27.",
+    "notes": "Budget freeze brush-off"
+  },
+  {
+    "id": "not-06",
+    "expectedLabel": "not_interested",
+    "replyText": "Please don't put too much effort into following up — we paused outbound email entirely and are focusing on inbound.",
+    "notes": "Strategy shift decline without unsubscribe phrasing"
+  },
+  {
+    "id": "ooo-01",
+    "expectedLabel": "out_of_office",
+    "replyText": "Automatic reply: I am currently out of the office on annual leave with limited access to email and will return on Monday, December 14. For urgent matters contact ops@acme.io.",
+    "notes": "Standard OOO auto-responder with return date"
+  },
+  {
+    "id": "ooo-02",
+    "expectedLabel": "out_of_office",
+    "replyText": "Thanks for your email! I'm away at AWS re:Invent all week and won't be checking messages until Jan 5. I'll get back to you when I'm back.",
+    "notes": "Conference travel OOO"
+  },
+  {
+    "id": "ooo-03",
+    "expectedLabel": "out_of_office",
+    "replyText": "Hi! I am currently on parental leave through March 2027. My inbox is not being monitored regularly.",
+    "notes": "Extended parental leave OOO"
+  },
+  {
+    "id": "ooo-04",
+    "expectedLabel": "out_of_office",
+    "replyText": "OOO: Traveling internationally until Tuesday morning with spotty Wi-Fi. Will review emails upon return.",
+    "notes": "Short OOO travel notice"
+  },
+  {
+    "id": "ooo-05",
+    "expectedLabel": "out_of_office",
+    "replyText": "This is an automated message to let you know our office is closed for the winter holiday break from Dec 24 to Jan 2.",
+    "notes": "Company-wide holiday closure auto-reply"
+  },
+  {
+    "id": "ooo-06",
+    "expectedLabel": "out_of_office",
+    "replyText": "Away from desk today and tomorrow for our quarterly offsite. Expect delayed responses until Thursday.",
+    "notes": "Short offsite OOO"
+  },
+  {
+    "id": "unsub-01",
+    "expectedLabel": "unsubscribe",
+    "replyText": "Please remove me from your mailing list immediately.",
+    "notes": "Standard unsubscribe request"
+  },
+  {
+    "id": "unsub-02",
+    "expectedLabel": "unsubscribe",
+    "replyText": "Unsubscribe. Do not contact this address again.",
+    "notes": "Direct opt-out command"
+  },
+  {
+    "id": "unsub-03",
+    "expectedLabel": "unsubscribe",
+    "replyText": "Under GDPR Article 17, I request immediate erasure of my personal data and removal from all outbound sequences.",
+    "notes": "Legal GDPR erasure / opt-out request"
+  },
+  {
+    "id": "unsub-04",
+    "expectedLabel": "unsubscribe",
+    "replyText": "Stop emailing me. Take me off whatever list you bought.",
+    "notes": "Hostile stop emailing request"
+  },
+  {
+    "id": "unsub-05",
+    "expectedLabel": "unsubscribe",
+    "replyText": "Kindly opt our entire domain out of future cold outreach per CAN-SPAM.",
+    "notes": "CAN-SPAM domain opt-out"
+  },
+  {
+    "id": "unsub-06",
+    "expectedLabel": "unsubscribe",
+    "replyText": "Take me off your sequence please, thanks.",
+    "notes": "Polite sequence removal request"
+  },
+  {
+    "id": "wrong-01",
+    "expectedLabel": "wrong_person",
+    "replyText": "I handle backend infrastructure, not sales tools. Please reach out to our VP of Growth, Marcus Chen (mchen@acme.io), instead.",
+    "notes": "Explicit referral to VP in another department"
+  },
+  {
+    "id": "wrong-02",
+    "expectedLabel": "wrong_person",
+    "replyText": "Hey — I actually left Datastream last month and joined another company. Try contacting Priya on the revenue team.",
+    "notes": "Left company plus referral"
+  },
+  {
+    "id": "wrong-03",
+    "expectedLabel": "wrong_person",
+    "replyText": "Not the right person for outbound tooling decisions; our Head of Demand Gen owns that budget.",
+    "notes": "Role mismatch without explicit email"
+  },
+  {
+    "id": "wrong-04",
+    "expectedLabel": "wrong_person",
+    "replyText": "Forwarding this internally to our Marketing Ops lead since I only manage paid social.",
+    "notes": "Internal forward to correct owner"
+  },
+  {
+    "id": "wrong-05",
+    "expectedLabel": "wrong_person",
+    "replyText": "You've got the wrong Alex — I'm in legal compliance and don't touch email campaigns.",
+    "notes": "Department/person mismatch"
+  },
+  {
+    "id": "wrong-06",
+    "expectedLabel": "wrong_person",
+    "replyText": "I moved into an advisory role and no longer oversee GTM systems. Reach out to Elena (elena@northstar.co) for anything email-related.",
+    "notes": "Role transition plus colleague email"
+  }
+]

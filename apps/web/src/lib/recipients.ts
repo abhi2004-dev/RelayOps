@@ -7,6 +7,18 @@ export interface ParsedRecipientsResult {
   invalidCount: number;
 }
 
+export interface StructuredLead {
+  email: string;
+  name?: string;
+  company?: string;
+  role?: string;
+}
+
+export interface ParsedStructuredLeadsResult {
+  leads: StructuredLead[];
+  invalidCount: number;
+}
+
 export function isValidEmail(value: string): boolean {
   return EMAIL_REGEX.test(value.trim());
 }
@@ -95,6 +107,65 @@ export function parseRecipientsCsv(file: File): Promise<ParsedRecipientsResult> 
           valid: deduped.valid,
           invalidCount: invalidCount + deduped.invalidCount,
         });
+      },
+      error: (err) => reject(err),
+    });
+  });
+}
+
+export function parseStructuredLeadsCsv(
+  file: File,
+): Promise<ParsedStructuredLeadsResult> {
+  return new Promise((resolve, reject) => {
+    Papa.parse<Record<string, unknown>>(file, {
+      header: true,
+      skipEmptyLines: true,
+      complete: (results) => {
+        const fields = results.meta.fields ?? [];
+        const findCol = (pattern: RegExp) =>
+          fields.find((f) => pattern.test(f.trim()));
+
+        const emailCol = findCol(/^(e-?mail|email_?address|recipient|lead_?email)$/i);
+        const nameCol = findCol(/^(full_?name|name|contact_?name|first_?name)$/i);
+        const companyCol = findCol(/^(company|company_?name|organization|org)$/i);
+        const roleCol = findCol(/^(role|title|job_?title|position)$/i);
+
+        const seen = new Set<string>();
+        const leads: StructuredLead[] = [];
+        let invalidCount = 0;
+
+        for (const row of results.data) {
+          const rawEmail = emailCol
+            ? String(row[emailCol] ?? "").trim()
+            : Object.values(row)
+                .map((v) => String(v ?? "").trim())
+                .find((v) => isValidEmail(v)) ?? "";
+
+          if (!rawEmail || !isValidEmail(rawEmail)) {
+            invalidCount += 1;
+            continue;
+          }
+
+          const lower = rawEmail.toLowerCase();
+          if (seen.has(lower)) {
+            invalidCount += 1;
+            continue;
+          }
+          seen.add(lower);
+
+          const name = nameCol ? String(row[nameCol] ?? "").trim() : "";
+          const company = companyCol ? String(row[companyCol] ?? "").trim() : "";
+          const role = roleCol ? String(row[roleCol] ?? "").trim() : "";
+
+          leads.push({
+            email: rawEmail,
+            ...(name ? { name } : {}),
+            ...(company ? { company } : {}),
+            ...(role ? { role } : {}),
+          });
+        }
+
+        resolve({ leads, invalidCount });
       },
       error: (err) => reject(err),
     });

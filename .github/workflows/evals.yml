@@ -1,0 +1,49 @@
+name: Reply Triage Evals
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - "apps/api/src/agent/**"
+      - "evals/**"
+      - ".github/workflows/evals.yml"
+  push:
+    paths:
+      - "apps/api/src/agent/**"
+      - "evals/**"
+      - ".github/workflows/evals.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  reply-triage-eval:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: "npm"
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build shared package
+        run: npm run build:shared
+
+      - name: Run reply triage eval suite
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+        run: npm run eval:replies --workspace=apps/api
+
+      - name: Upload eval report artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: reply-triage-eval-report
+          path: evals/latest-report.json
+          retention-days: 30

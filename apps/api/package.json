@@ -10,11 +10,13 @@
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "start": "node dist/server.js",
     "start:worker": "node dist/worker.js",
-    "test:limiter": "tsx src/scripts/testRateLimiter.ts"
+    "test:limiter": "tsx src/scripts/testRateLimiter.ts",
+    "eval:replies": "tsx src/scripts/runReplyEval.ts"
   },
   "dependencies": {
     "@bull-board/api": "^9.14.0",
     "@bull-board/express": "^9.14.0",
+    "@google/genai": "^3.7.0",
     "@relayops/shared": "*",
     "bullmq": "^6.7.12",
     "cors": "^2.8.5",

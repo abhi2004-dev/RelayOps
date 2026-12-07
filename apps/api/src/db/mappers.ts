@@ -1,4 +1,8 @@
 import type {
+  AgentRun,
+  AgentRunStatus,
+  AgentRunType,
+  AgentToolTraceEntry,
   Campaign,
   CampaignWithCounts,
   EmailJob,
@@ -7,6 +11,24 @@ import type {
   SlackConnection,
   User,
 } from "@relayops/shared";
+
+export interface AgentRunRow {
+  id: string;
+  user_id: string;
+  run_type: AgentRunType;
+  prompt: string;
+  model: string;
+  status: AgentRunStatus;
+  tool_trace: AgentToolTraceEntry[] | string;
+  draft_payload: Record<string, unknown> | string | null;
+  input_tokens: number;
+  output_tokens: number;
+  estimated_cost_usd: string | number;
+  campaign_id: string | null;
+  error: string | null;
+  created_at: Date | string;
+  updated_at: Date | string;
+}
 
 export interface UserRow {
   id: string;
@@ -76,6 +98,35 @@ export interface EmailJobRow {
 
 function toIso(value: Date | string): string {
   return value instanceof Date ? value.toISOString() : new Date(value).toISOString();
+}
+
+export function mapAgentRunRow(row: AgentRunRow): AgentRun {
+  const toolTrace =
+    typeof row.tool_trace === "string"
+      ? (JSON.parse(row.tool_trace) as AgentToolTraceEntry[])
+      : (row.tool_trace ?? []);
+  const draftPayload =
+    typeof row.draft_payload === "string"
+      ? (JSON.parse(row.draft_payload) as Record<string, unknown>)
+      : (row.draft_payload ?? null);
+
+  return {
+    id: row.id,
+    userId: row.user_id,
+    runType: row.run_type,
+    prompt: row.prompt,
+    model: row.model,
+    status: row.status,
+    toolTrace,
+    draftPayload,
+    inputTokens: Number(row.input_tokens),
+    outputTokens: Number(row.output_tokens),
+    estimatedCostUsd: Number(row.estimated_cost_usd),
+    campaignId: row.campaign_id,
+    error: row.error,
+    createdAt: toIso(row.created_at),
+    updatedAt: toIso(row.updated_at),
+  };
 }
 
 export function mapUserRow(row: UserRow): User {

@@ -3,11 +3,13 @@
 import { useState, type ReactNode } from "react";
 import {
   Activity,
+  Bot,
   ExternalLink,
   Layers,
   LogOut,
   Mail,
   Menu,
+  MessageSquareCode,
   Plus,
   Send,
   Webhook,
@@ -17,7 +19,7 @@ import type { HealthResponse } from "@relayops/shared";
 import { Badge } from "./ui/Badge";
 import { Button } from "./ui/Button";
 
-export type NavSection = "emails" | "campaigns";
+export type NavSection = "emails" | "campaigns" | "agent" | "triage";
 
 export interface AppShellUser {
   id?: string;
@@ -59,8 +61,13 @@ export function AppShell({
 }: AppShellProps) {
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
 
-  const pageTitle =
-    activeSection === "emails" ? "Overview / Emails" : "Campaigns";
+  const pageTitleMap: Record<NavSection, string> = {
+    emails: "Overview / Emails",
+    campaigns: "Campaigns",
+    agent: "Campaign Agent",
+    triage: "Reply Triage",
+  };
+  const pageTitle = pageTitleMap[activeSection];
 
   const isAllHealthy =
     !healthError &&
@@ -122,6 +129,38 @@ export function AppShell({
           >
             <Layers className="h-4 w-4 shrink-0" strokeWidth={1.75} />
             Campaigns
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              onSelectSection("agent");
+              setMobileNavOpen(false);
+            }}
+            className={`flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-sm font-medium transition-colors ${
+              activeSection === "agent"
+                ? "bg-white text-zinc-950 shadow-xs ring-1 ring-zinc-200"
+                : "text-zinc-600 hover:bg-zinc-100 hover:text-zinc-950"
+            }`}
+          >
+            <Bot className="h-4 w-4 shrink-0" strokeWidth={1.75} />
+            Campaign Agent
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              onSelectSection("triage");
+              setMobileNavOpen(false);
+            }}
+            className={`flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-sm font-medium transition-colors ${
+              activeSection === "triage"
+                ? "bg-white text-zinc-950 shadow-xs ring-1 ring-zinc-200"
+                : "text-zinc-600 hover:bg-zinc-100 hover:text-zinc-950"
+            }`}
+          >
+            <MessageSquareCode className="h-4 w-4 shrink-0" strokeWidth={1.75} />
+            Reply Triage
           </button>
 
           <a

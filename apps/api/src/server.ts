@@ -26,11 +26,13 @@ import {
   emailQueue,
   type EnqueueEmailJobFn,
 } from "./queue/emailQueue";
+import { createAgentRouter } from "./routes/agent";
 import { createCampaignsRouter } from "./routes/campaigns";
 import { createEmailsRouter } from "./routes/emails";
 import { createSlackRouter } from "./routes/slack";
 import { createStatsRouter } from "./routes/stats";
 import { createUsersRouter } from "./routes/users";
+import type { GenerateContentFn } from "./agent/gemini";
 
 loadEnv();
 
@@ -117,6 +119,7 @@ export function createApp(deps: {
   redis: Redis;
   enqueueEmailJob?: EnqueueEmailJobFn;
   getQueueCounts?: () => Promise<Record<string, number>>;
+  generateContent?: GenerateContentFn;
 }): Express {
   const app = express();
 
@@ -164,6 +167,15 @@ export function createApp(deps: {
     }),
   );
   app.use("/api", createSlackRouter({ pool: deps.pool }));
+  app.use(
+    "/api",
+    createAgentRouter({
+      pool: deps.pool,
+      redis: deps.redis,
+      enqueueEmailJob: deps.enqueueEmailJob,
+      generateContent: deps.generateContent,
+    }),
+  );
 
   const serverAdapter = new ExpressAdapter();
   serverAdapter.setBasePath("/admin/queues");
