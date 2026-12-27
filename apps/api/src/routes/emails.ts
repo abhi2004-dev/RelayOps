@@ -41,7 +41,7 @@ export function createEmailsRouter(deps: { pool: Pool }): Router {
           if (!parsedStatus.success) {
             res.status(400).json({
               error:
-                "Invalid status filter. Expected one of: scheduled, processing, sent, failed.",
+                "Invalid status filter. Expected one of: scheduled, processing, sent, failed, cancelled.",
             });
             return;
           }

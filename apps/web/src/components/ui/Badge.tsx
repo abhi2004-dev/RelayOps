@@ -6,6 +6,7 @@ export type BadgeVariant =
   | "delayed"
   | "processing"
   | "failed"
+  | "cancelled"
   | "neutral";
 
 const BADGE_CLASSES: Record<BadgeVariant, string> = {
@@ -14,6 +15,7 @@ const BADGE_CLASSES: Record<BadgeVariant, string> = {
   delayed: "bg-amber-50 text-amber-700 border-amber-200",
   processing: "bg-sky-50 text-sky-700 border-sky-200",
   failed: "bg-rose-50 text-rose-700 border-rose-200",
+  cancelled: "bg-zinc-100 text-zinc-600 border-zinc-200",
   neutral: "bg-zinc-100 text-zinc-700 border-zinc-200",
 };
 

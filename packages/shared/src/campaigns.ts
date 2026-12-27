@@ -5,6 +5,7 @@ export const EmailStatusSchema = z.enum([
   "processing",
   "sent",
   "failed",
+  "cancelled",
 ]);
 export type EmailStatus = z.infer<typeof EmailStatusSchema>;
 
@@ -15,7 +16,8 @@ export const CreateCampaignSchema = z.object({
   body: z.string().min(1, "Body is required"),
   recipients: z
     .array(z.string().trim().email("Invalid recipient email"))
-    .min(1, "At least one recipient email is required"),
+    .min(1, "At least one recipient email is required")
+    .max(2000, "A campaign can include at most 2000 recipients"),
   startAt: z.string().datetime({ offset: true }),
   delayMs: z.number().int().min(0),
   hourlyLimit: z.number().int().min(1),
@@ -53,6 +55,7 @@ export interface CampaignWithCounts extends Campaign {
     processing: number;
     sent: number;
     failed: number;
+    cancelled?: number;
   };
 }
 

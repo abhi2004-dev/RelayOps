@@ -1,5 +1,6 @@
 import { Router, type NextFunction, type Request, type Response } from "express";
 import type { Pool } from "pg";
+import { z } from "zod";
 import { CreateCampaignSchema } from "@relayops/shared";
 import {
   mapCampaignRow,
@@ -12,9 +13,11 @@ import {
   type SenderRow,
 } from "../db/mappers";
 import {
+  emailQueue,
   enqueueEmailJob,
   type EnqueueEmailJobFn,
 } from "../queue/emailQueue";
+import type { ReconcileJobHandle } from "../queue/reconcile";
 import {
   enqueueCreatedEmailJobs,
   insertCampaignAndJobsTx,
@@ -22,14 +25,19 @@ import {
 } from "../services/campaigns";
 import { extractExplicitUserId } from "./userScope";
 
+const UuidSchema = z.string().uuid();
+
 export interface CampaignsRouterDeps {
   pool: Pool;
   enqueueEmailJob?: EnqueueEmailJobFn;
+  getQueueJob?: (jobId: string) => Promise<ReconcileJobHandle | undefined | null>;
 }
 
 export function createCampaignsRouter(deps: CampaignsRouterDeps): Router {
   const router = Router();
   const enqueue = deps.enqueueEmailJob ?? enqueueEmailJob;
+  const getQueueJob =
+    deps.getQueueJob ?? ((jobId: string) => emailQueue.getJob(jobId));
 
   router.get(
     "/senders",
@@ -92,7 +100,8 @@ export function createCampaignsRouter(deps: CampaignsRouterDeps): Router {
              COUNT(j.id) FILTER (WHERE j.status = 'scheduled')::int AS scheduled,
              COUNT(j.id) FILTER (WHERE j.status = 'processing')::int AS processing,
              COUNT(j.id) FILTER (WHERE j.status = 'sent')::int AS sent,
-             COUNT(j.id) FILTER (WHERE j.status = 'failed')::int AS failed
+             COUNT(j.id) FILTER (WHERE j.status = 'failed')::int AS failed,
+             COUNT(j.id) FILTER (WHERE j.status = 'cancelled')::int AS cancelled
            FROM campaigns c
            LEFT JOIN email_jobs j ON j.campaign_id = c.id
            ${whereClause}
@@ -171,6 +180,74 @@ export function createCampaignsRouter(deps: CampaignsRouterDeps): Router {
       } catch (err) {
         next(err);
       }
+    },
+  );
+
+  router.post(
+    "/campaigns/:id/cancel",
+    async (req: Request, res: Response, next: NextFunction) => {
+      const idCheck = UuidSchema.safeParse(req.params.id);
+      if (!idCheck.success) {
+        res.status(400).json({ error: "Invalid campaign ID" });
+        return;
+      }
+
+      const campaignId = idCheck.data;
+      const client = await deps.pool.connect();
+      let cancelledJobIds: string[] = [];
+
+      try {
+        await client.query("BEGIN");
+
+        const existingCampaign = await client.query<{ id: string }>(
+          "SELECT id FROM campaigns WHERE id = $1 FOR UPDATE",
+          [campaignId],
+        );
+
+        if (!existingCampaign.rows[0]) {
+          await client.query("ROLLBACK");
+          res.status(404).json({ error: "Campaign not found" });
+          return;
+        }
+
+        const cancelledJobsResult = await client.query<{ id: string }>(
+          `UPDATE email_jobs
+           SET status = 'cancelled',
+               updated_at = NOW()
+           WHERE campaign_id = $1
+             AND status = 'scheduled'
+           RETURNING id`,
+          [campaignId],
+        );
+        cancelledJobIds = cancelledJobsResult.rows.map((r) => r.id);
+
+        await client.query(
+          "UPDATE campaigns SET status = 'cancelled' WHERE id = $1",
+          [campaignId],
+        );
+
+        await client.query("COMMIT");
+      } catch (txErr) {
+        await client.query("ROLLBACK");
+        next(txErr);
+        return;
+      } finally {
+        client.release();
+      }
+
+      await Promise.allSettled(
+        cancelledJobIds.map(async (jobId) => {
+          const queueJob = await getQueueJob(jobId);
+          if (queueJob) {
+            await queueJob.remove();
+          }
+        }),
+      );
+
+      res.json({
+        campaignId,
+        cancelledCount: cancelledJobIds.length,
+      });
     },
   );
 

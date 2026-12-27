@@ -75,6 +75,7 @@ export interface CampaignWithCountsRow extends CampaignRow {
   processing: number;
   sent: number;
   failed: number;
+  cancelled?: number;
 }
 
 export interface EmailJobRow {
@@ -189,6 +190,9 @@ export function mapCampaignWithCountsRow(
       processing: Number(row.processing),
       sent: Number(row.sent),
       failed: Number(row.failed),
+      ...(row.cancelled !== undefined
+        ? { cancelled: Number(row.cancelled) }
+        : {}),
     },
   };
 }

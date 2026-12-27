@@ -202,6 +202,34 @@ export function DashboardClient({ user, onSignOut }: DashboardClientProps) {
     void fetchSenders();
   }, [fetchHealth, fetchStats, fetchEmails, fetchCampaigns, fetchSenders]);
 
+  const handleCancelCampaign = useCallback(
+    async (campaignId: string) => {
+      try {
+        const res = await fetch(`/api/campaigns/${campaignId}/cancel`, {
+          method: "POST",
+          headers: buildHeaders(),
+        });
+        const data = (await res.json()) as {
+          cancelledCount?: number;
+          error?: string;
+        };
+        if (!res.ok) {
+          pushToast("error", data.error || "Failed to cancel campaign.");
+          return;
+        }
+        const count = data.cancelledCount ?? 0;
+        pushToast(
+          "success",
+          `Cancelled ${count} remaining scheduled email${count === 1 ? "" : "s"}.`,
+        );
+        refreshAll();
+      } catch {
+        pushToast("error", "Network error while cancelling campaign.");
+      }
+    },
+    [buildHeaders, pushToast, refreshAll],
+  );
+
   useEffect(() => {
     void fetchHealth();
     void fetchStats();
@@ -264,6 +292,7 @@ export function DashboardClient({ user, onSignOut }: DashboardClientProps) {
               void fetchStats();
             }}
             onOpenCompose={() => setComposeOpen(true)}
+            onCancelCampaign={handleCancelCampaign}
           />
         ) : activeSection === "agent" ? (
           <CampaignAgentView

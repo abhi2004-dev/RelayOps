@@ -9,6 +9,8 @@ import express, {
   type Request,
   type Response,
 } from "express";
+import rateLimit from "express-rate-limit";
+import helmet from "helmet";
 import type Redis from "ioredis";
 import type { Pool } from "pg";
 import {
@@ -16,6 +18,7 @@ import {
   type DependencyStatus,
   type HealthResponse,
 } from "@relayops/shared";
+import type { GenerateContentFn } from "./agent/gemini";
 import { runMigrations } from "./db/migrate";
 import { createPgPool } from "./db/pool";
 import { loadEnv } from "./lib/env";
@@ -26,13 +29,14 @@ import {
   emailQueue,
   type EnqueueEmailJobFn,
 } from "./queue/emailQueue";
+import type { ReconcileJobHandle } from "./queue/reconcile";
 import { createAgentRouter } from "./routes/agent";
 import { createCampaignsRouter } from "./routes/campaigns";
 import { createEmailsRouter } from "./routes/emails";
+import { createMetricsRouter } from "./routes/metrics";
 import { createSlackRouter } from "./routes/slack";
 import { createStatsRouter } from "./routes/stats";
 import { createUsersRouter } from "./routes/users";
-import type { GenerateContentFn } from "./agent/gemini";
 
 loadEnv();
 
@@ -52,7 +56,7 @@ export function bullBoardBasicAuth(
   const expectedPass = process.env.BULL_BOARD_PASS?.trim();
   if (!expectedPass) {
     res.status(503).json({
-      error: "Bull Board is disabled because BULL_BOARD_PASS is not configured",
+      error: "Admin endpoint disabled because BULL_BOARD_PASS is not configured",
     });
     return;
   }
@@ -61,7 +65,7 @@ export function bullBoardBasicAuth(
   const authHeader = req.headers.authorization;
 
   if (!authHeader || !/^Basic\s+/i.test(authHeader)) {
-    res.setHeader("WWW-Authenticate", 'Basic realm="RelayOps Bull Board"');
+    res.setHeader("WWW-Authenticate", 'Basic realm="RelayOps Admin"');
     res.status(401).json({ error: "Unauthorized" });
     return;
   }
@@ -71,7 +75,7 @@ export function bullBoardBasicAuth(
   const separatorIndex = decoded.indexOf(":");
 
   if (separatorIndex === -1) {
-    res.setHeader("WWW-Authenticate", 'Basic realm="RelayOps Bull Board"');
+    res.setHeader("WWW-Authenticate", 'Basic realm="RelayOps Admin"');
     res.status(401).json({ error: "Unauthorized" });
     return;
   }
@@ -83,7 +87,7 @@ export function bullBoardBasicAuth(
     !timingSafeEqualString(suppliedUser, expectedUser) ||
     !timingSafeEqualString(suppliedPass, expectedPass)
   ) {
-    res.setHeader("WWW-Authenticate", 'Basic realm="RelayOps Bull Board"');
+    res.setHeader("WWW-Authenticate", 'Basic realm="RelayOps Admin"');
     res.status(401).json({ error: "Unauthorized" });
     return;
   }
@@ -118,14 +122,44 @@ export function createApp(deps: {
   pool: Pool;
   redis: Redis;
   enqueueEmailJob?: EnqueueEmailJobFn;
+  getQueueJob?: (jobId: string) => Promise<ReconcileJobHandle | undefined | null>;
   getQueueCounts?: () => Promise<Record<string, number>>;
   generateContent?: GenerateContentFn;
   fetchFn?: typeof fetch;
 }): Express {
   const app = express();
 
+  app.set("trust proxy", 1);
+  app.use(
+    helmet({
+      contentSecurityPolicy: false,
+    }),
+  );
   app.use(cors());
-  app.use(express.json());
+  app.use(express.json({ limit: "2mb" }));
+
+  const generalApiLimiter = rateLimit({
+    windowMs: 60_000,
+    limit: 120,
+    standardHeaders: true,
+    legacyHeaders: false,
+    skip: (req) =>
+      req.path === "/health" ||
+      req.path === "/stats" ||
+      req.path.startsWith("/agent"),
+    message: { error: "Too many API requests; please retry shortly." },
+  });
+
+  const agentApiLimiter = rateLimit({
+    windowMs: 60_000,
+    limit: 20,
+    standardHeaders: true,
+    legacyHeaders: false,
+    message: { error: "Too many AI agent requests; please retry shortly." },
+  });
+
+  app.use("/api/agent", agentApiLimiter);
+  app.use("/api", generalApiLimiter);
 
   app.get("/api/health", async (_req: Request, res: Response) => {
     const [db, redis] = await Promise.all([
@@ -155,6 +189,7 @@ export function createApp(deps: {
     createCampaignsRouter({
       pool: deps.pool,
       enqueueEmailJob: deps.enqueueEmailJob,
+      getQueueJob: deps.getQueueJob,
     }),
   );
   app.use("/api", createEmailsRouter({ pool: deps.pool }));
@@ -176,6 +211,16 @@ export function createApp(deps: {
       enqueueEmailJob: deps.enqueueEmailJob,
       generateContent: deps.generateContent,
       fetchFn: deps.fetchFn,
+    }),
+  );
+
+  app.use(
+    "/metrics",
+    bullBoardBasicAuth,
+    createMetricsRouter({
+      pool: deps.pool,
+      redis: deps.redis,
+      getQueueCounts: deps.getQueueCounts,
     }),
   );
 

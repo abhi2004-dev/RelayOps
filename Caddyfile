@@ -8,6 +8,9 @@
     handle /admin/queues* {
         reverse_proxy api:4000
     }
+    handle /metrics {
+        reverse_proxy api:4000
+    }
     handle {
         reverse_proxy web:3000
     }

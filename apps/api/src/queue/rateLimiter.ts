@@ -1,5 +1,7 @@
 import type Redis from "ioredis";
 
+export const RATE_LIMIT_HITS_REDIS_KEY = "metrics:rate_limit_hits_total";
+
 const DEFAULT_WINDOW_TTL_SECONDS = 7200;
 const HOUR_MS = 3_600_000;
 

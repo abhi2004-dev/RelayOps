@@ -17,6 +17,7 @@ import {
   type EmailDeliveryJobData,
 } from "./queue/emailQueue";
 import {
+  RATE_LIMIT_HITS_REDIS_KEY,
   checkAndConsumeHourlyLimit,
   refundHourlyLimit,
   shouldNotifySlackRateLimit,
@@ -47,7 +48,7 @@ interface JoinedEmailJobRow {
 
 export interface EmailProcessorDeps {
   pool: Pool;
-  redis: Pick<Redis, "eval" | "set">;
+  redis: Pick<Redis, "eval" | "set" | "incr">;
   sendEmail?: typeof sendEmail;
   checkHourlyLimit?: (
     redis: Pick<Redis, "eval">,
@@ -128,6 +129,13 @@ export function createEmailJobProcessor(deps: EmailProcessorDeps) {
     );
 
     if (!rateResult.allowed) {
+      await deps.redis.incr(RATE_LIMIT_HITS_REDIS_KEY).catch((err) => {
+        workerLogger.warn(
+          { err: err instanceof Error ? err.message : String(err), emailJobId },
+          "Failed to increment Redis rate_limit_hits_total metric",
+        );
+      });
+
       shouldAlert(deps.redis, record.sender_id, rateResult.windowKey)
         .then((shouldNotify) => {
           if (shouldNotify) {
