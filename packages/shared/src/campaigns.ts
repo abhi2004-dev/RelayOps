@@ -1,7 +1,14 @@
 import { z } from "zod";
 
-export const SendingModeSchema = z.enum(["gmail_oauth", "smtp"]);
+export const SendingModeSchema = z.enum([
+  "gmail_oauth",
+  "smtp",
+  "sandbox_capture",
+]);
 export type SendingMode = z.infer<typeof SendingModeSchema>;
+
+export const OAuthStatusSchema = z.enum(["connected", "expired", "none"]);
+export type OAuthStatus = z.infer<typeof OAuthStatusSchema>;
 
 export const EmailStatusSchema = z.enum([
   "scheduled",
@@ -35,6 +42,7 @@ export interface Sender {
   name: string | null;
   hourlyLimit: number;
   sendingMode: SendingMode;
+  oauthStatus: OAuthStatus;
   oauthConnected: boolean;
   oauthConnectedAt: string | null;
   createdAt: string;
@@ -82,4 +90,19 @@ export interface EmailJob {
   attempts: number;
   createdAt: string;
   updatedAt: string;
+}
+
+export interface SandboxMessage {
+  id: string;
+  userId: string;
+  emailJobId: string;
+  campaignId: string | null;
+  fromAddress: string;
+  toAddress: string;
+  subject: string;
+  textBody: string;
+  rawMime: string;
+  headersJson: Record<string, string | string[]>;
+  deliveryLatencyMs: number;
+  createdAt: string;
 }

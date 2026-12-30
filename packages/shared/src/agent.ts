@@ -122,4 +122,6 @@ export interface AgentRun {
   error: string | null;
   createdAt: string;
   updatedAt: string;
+  isFallbackDemo?: boolean;
+  fallbackReason?: string;
 }

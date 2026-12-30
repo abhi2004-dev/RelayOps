@@ -2,7 +2,7 @@ import { Router, type NextFunction, type Request, type Response } from "express"
 import type { Pool } from "pg";
 import { EmailStatusSchema } from "@relayops/shared";
 import { mapEmailJobRow, type EmailJobRow } from "../db/mappers";
-import { extractExplicitUserId } from "./userScope";
+import { requireAuth } from "../middleware/auth";
 
 const DEFAULT_LIMIT = 50;
 const MAX_LIMIT = 200;
@@ -29,6 +29,7 @@ export function createEmailsRouter(deps: { pool: Pool }): Router {
 
   router.get(
     "/emails",
+    requireAuth,
     async (req: Request, res: Response, next: NextFunction) => {
       try {
         const rawStatus =
@@ -72,19 +73,8 @@ export function createEmailsRouter(deps: { pool: Pool }): Router {
             ? req.query.q.trim()
             : undefined;
 
-        const explicit = extractExplicitUserId(req);
-        if (explicit.kind === "invalid") {
-          res.status(400).json({ error: "Invalid userId format; expected UUID" });
-          return;
-        }
-
-        const conditions: string[] = [];
-        const params: unknown[] = [];
-
-        if (explicit.kind === "ok") {
-          params.push(explicit.userId);
-          conditions.push(`user_id = $${params.length}`);
-        }
+        const conditions: string[] = ["user_id = $1"];
+        const params: unknown[] = [req.auth!.userId];
 
         if (rawStatus !== undefined) {
           params.push(rawStatus);

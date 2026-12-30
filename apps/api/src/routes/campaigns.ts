@@ -23,9 +23,10 @@ import {
   insertCampaignAndJobsTx,
   resolveCampaignSender,
 } from "../services/campaigns";
-import { extractExplicitUserId } from "./userScope";
+import { requireAuth } from "../middleware/auth";
 
 const UuidSchema = z.string().uuid();
+const MAX_GUEST_RECIPIENTS = 25;
 
 export interface CampaignsRouterDeps {
   pool: Pool;
@@ -41,45 +42,27 @@ export function createCampaignsRouter(deps: CampaignsRouterDeps): Router {
 
   router.get(
     "/senders",
+    requireAuth,
     async (req: Request, res: Response, next: NextFunction) => {
       try {
-        const explicit = extractExplicitUserId(req);
-        if (explicit.kind === "invalid") {
-          res.status(400).json({ error: "Invalid userId format; expected UUID" });
-          return;
-        }
-
-        const result = explicit.kind === "ok"
-          ? await deps.pool.query<SenderRow>(
-              `SELECT
-                 id,
-                 user_id,
-                 email,
-                 name,
-                 hourly_limit,
-                 sending_mode,
-                 oauth_connected_at,
-                 (oauth_refresh_token_enc IS NOT NULL) AS has_oauth_token,
-                 created_at
-               FROM senders
-               WHERE user_id = $1
-               ORDER BY created_at ASC`,
-              [explicit.userId],
-            )
-          : await deps.pool.query<SenderRow>(
-              `SELECT
-                 id,
-                 user_id,
-                 email,
-                 name,
-                 hourly_limit,
-                 sending_mode,
-                 oauth_connected_at,
-                 (oauth_refresh_token_enc IS NOT NULL) AS has_oauth_token,
-                 created_at
-               FROM senders
-               ORDER BY created_at ASC`,
-            );
+        const userId = req.auth!.userId;
+        const result = await deps.pool.query<SenderRow>(
+          `SELECT
+             id,
+             user_id,
+             email,
+             name,
+             hourly_limit,
+             sending_mode,
+             oauth_status,
+             oauth_connected_at,
+             (oauth_refresh_token_enc IS NOT NULL) AS has_oauth_token,
+             created_at
+           FROM senders
+           WHERE user_id = $1
+           ORDER BY created_at ASC`,
+          [userId],
+        );
 
         res.json({ senders: result.rows.map(mapSenderRow) });
       } catch (err) {
@@ -90,17 +73,10 @@ export function createCampaignsRouter(deps: CampaignsRouterDeps): Router {
 
   router.get(
     "/campaigns",
+    requireAuth,
     async (req: Request, res: Response, next: NextFunction) => {
       try {
-        const explicit = extractExplicitUserId(req);
-        if (explicit.kind === "invalid") {
-          res.status(400).json({ error: "Invalid userId format; expected UUID" });
-          return;
-        }
-
-        const whereClause = explicit.kind === "ok" ? "WHERE c.user_id = $1" : "";
-        const params = explicit.kind === "ok" ? [explicit.userId] : [];
-
+        const userId = req.auth!.userId;
         const result = await deps.pool.query<CampaignWithCountsRow>(
           `SELECT
              c.id,
@@ -122,10 +98,10 @@ export function createCampaignsRouter(deps: CampaignsRouterDeps): Router {
              COUNT(j.id) FILTER (WHERE j.status = 'cancelled')::int AS cancelled
            FROM campaigns c
            LEFT JOIN email_jobs j ON j.campaign_id = c.id
-           ${whereClause}
+           WHERE c.user_id = $1
            GROUP BY c.id
            ORDER BY c.created_at DESC`,
-          params,
+          [userId],
         );
 
         res.json({ campaigns: result.rows.map(mapCampaignWithCountsRow) });
@@ -137,6 +113,7 @@ export function createCampaignsRouter(deps: CampaignsRouterDeps): Router {
 
   router.post(
     "/campaigns",
+    requireAuth,
     async (req: Request, res: Response, next: NextFunction) => {
       const parsed = CreateCampaignSchema.safeParse(req.body);
       if (!parsed.success) {
@@ -148,6 +125,18 @@ export function createCampaignsRouter(deps: CampaignsRouterDeps): Router {
       }
 
       const input = parsed.data;
+      const auth = req.auth!;
+
+      if (
+        auth.role === "guest" &&
+        input.recipients.length > MAX_GUEST_RECIPIENTS
+      ) {
+        res.status(400).json({
+          error: `Guest demo campaigns are capped at ${MAX_GUEST_RECIPIENTS} recipients`,
+        });
+        return;
+      }
+
       const startAtMs = Date.parse(input.startAt);
       if (Number.isNaN(startAtMs)) {
         res.status(400).json({ error: "Invalid startAt timestamp" });
@@ -155,12 +144,18 @@ export function createCampaignsRouter(deps: CampaignsRouterDeps): Router {
       }
 
       try {
-        const sender = await resolveCampaignSender(deps.pool, input.senderId);
+        const sender = await resolveCampaignSender(
+          deps.pool,
+          auth.role === "guest" ? undefined : input.senderId,
+          auth.userId,
+          auth.role,
+        );
         if (!sender) {
-          res.status(input.senderId ? 404 : 400).json({
-            error: input.senderId
-              ? "Sender not found"
-              : "No sender available",
+          res.status(input.senderId && auth.role === "developer" ? 404 : 400).json({
+            error:
+              input.senderId && auth.role === "developer"
+                ? "Sender not found"
+                : "No sender available",
           });
           return;
         }
@@ -203,6 +198,7 @@ export function createCampaignsRouter(deps: CampaignsRouterDeps): Router {
 
   router.post(
     "/campaigns/:id/cancel",
+    requireAuth,
     async (req: Request, res: Response, next: NextFunction) => {
       const idCheck = UuidSchema.safeParse(req.params.id);
       if (!idCheck.success) {
@@ -211,6 +207,7 @@ export function createCampaignsRouter(deps: CampaignsRouterDeps): Router {
       }
 
       const campaignId = idCheck.data;
+      const userId = req.auth!.userId;
       const client = await deps.pool.connect();
       let cancelledJobIds: string[] = [];
 
@@ -218,8 +215,8 @@ export function createCampaignsRouter(deps: CampaignsRouterDeps): Router {
         await client.query("BEGIN");
 
         const existingCampaign = await client.query<{ id: string }>(
-          "SELECT id FROM campaigns WHERE id = $1 FOR UPDATE",
-          [campaignId],
+          "SELECT id FROM campaigns WHERE id = $1 AND user_id = $2 FOR UPDATE",
+          [campaignId, userId],
         );
 
         if (!existingCampaign.rows[0]) {

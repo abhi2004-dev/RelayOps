@@ -7,9 +7,9 @@ import {
 import type Redis from "ioredis";
 import type { Pool } from "pg";
 import type { DashboardStats } from "@relayops/shared";
+import { requireAuth } from "../middleware/auth";
 import { emailQueue } from "../queue/emailQueue";
 import { getRateLimitWindowInfo } from "../queue/rateLimiter";
-import { extractExplicitUserId } from "./userScope";
 
 export interface StatsRouterDeps {
   pool: Pool;
@@ -31,20 +31,13 @@ export function createStatsRouter(deps: StatsRouterDeps): Router {
 
   router.get(
     "/stats",
+    requireAuth,
     async (req: Request, res: Response, next: NextFunction) => {
       try {
-        const explicit = extractExplicitUserId(req);
-        if (explicit.kind === "invalid") {
-          res
-            .status(400)
-            .json({ error: "Invalid userId format; expected UUID" });
-          return;
-        }
-
-        const scopedUserId =
-          explicit.kind === "ok" ? explicit.userId : undefined;
-        const userFilter = scopedUserId ? "WHERE user_id = $1" : "";
-        const params = scopedUserId ? [scopedUserId] : [];
+        const auth = req.auth!;
+        const params = [auth.userId];
+        const userFilter = "WHERE user_id = $1";
+        const windowSeconds = auth.role === "guest" ? 60 : 3600;
 
         const [jobStatsResult, campaignCountResult, senderResult, queueCounts] =
           await Promise.all([
@@ -81,7 +74,11 @@ export function createStatsRouter(deps: StatsRouterDeps): Router {
         let currentHourSent = 0;
 
         if (sender) {
-          const { windowKey } = getRateLimitWindowInfo(sender.id);
+          const { windowKey } = getRateLimitWindowInfo(
+            sender.id,
+            Date.now(),
+            windowSeconds,
+          );
           try {
             const rawCount = await deps.redis.get(windowKey);
             currentHourSent = rawCount ? Number(rawCount) || 0 : 0;

@@ -2,12 +2,13 @@
 
 import { useEffect, useMemo, useRef, useState, type DragEvent, type FormEvent } from "react";
 import { FileSpreadsheet, Upload } from "lucide-react";
-import type { Sender } from "@relayops/shared";
+import type { Sender, UserRole } from "@relayops/shared";
 import {
   deduplicateEmails,
   parseManualRecipients,
   parseRecipientsCsv,
 } from "@/lib/recipients";
+import { getSenderModeBadge } from "@/lib/senderLabel";
 import { Badge } from "./ui/Badge";
 import { Button } from "./ui/Button";
 import { Input, Select, Textarea } from "./ui/Input";
@@ -16,8 +17,10 @@ import { Modal } from "./ui/Modal";
 export interface ComposeCampaignModalProps {
   open: boolean;
   onClose: () => void;
+  role?: UserRole;
   senders: Sender[];
   userId?: string;
+  devToken?: string;
   onCreated: (jobCount: number) => void;
   onError: (message: string) => void;
 }
@@ -31,8 +34,10 @@ function getDefaultLocalDateTime(): string {
 export function ComposeCampaignModal({
   open,
   onClose,
+  role = "developer",
   senders,
   userId,
+  devToken,
   onCreated,
   onError,
 }: ComposeCampaignModalProps) {
@@ -145,11 +150,15 @@ export function ComposeCampaignModal({
       const headers: Record<string, string> = {
         "Content-Type": "application/json",
       };
-      if (userId) headers["x-user-id"] = userId;
+      if (role !== "guest") {
+        if (userId) headers["x-user-id"] = userId;
+        if (devToken) headers["x-dev-token"] = devToken;
+      }
 
       const response = await fetch("/api/campaigns", {
         method: "POST",
         headers,
+        credentials: "include",
         body: JSON.stringify({
           senderId: senderId || undefined,
           name: name.trim(),
@@ -215,12 +224,8 @@ export function ComposeCampaignModal({
               {(() => {
                 const activeSender =
                   senders.find((s) => s.id === senderId) ?? senders[0];
-                const isGmail = activeSender?.sendingMode === "gmail_oauth";
-                return (
-                  <Badge variant={isGmail ? "sent" : "neutral"}>
-                    {isGmail ? "Gmail OAuth" : "SMTP Sandbox"}
-                  </Badge>
-                );
+                const badge = getSenderModeBadge(activeSender, role);
+                return <Badge variant={badge.variant}>{badge.label}</Badge>;
               })()}
             </div>
             <Select

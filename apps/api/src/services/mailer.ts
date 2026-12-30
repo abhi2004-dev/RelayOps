@@ -6,6 +6,13 @@ const GOOGLE_TOKEN_URL = "https://oauth2.googleapis.com/token";
 const GMAIL_SEND_URL =
   "https://gmail.googleapis.com/gmail/v1/users/me/messages/send";
 
+export class GmailTokenExpiredError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "GmailTokenExpiredError";
+  }
+}
+
 export interface SendEmailInput {
   from: string;
   to: string;
@@ -22,9 +29,25 @@ export interface SendGmailOAuthInput {
   refreshTokenEnc: string;
 }
 
+export interface SendSandboxCaptureInput {
+  fromEmail: string;
+  fromName?: string | null;
+  to: string;
+  subject: string;
+  body: string;
+  jobId: string;
+}
+
 export interface SendEmailResult {
   messageId: string;
   previewUrl: string | null;
+}
+
+export interface SandboxCaptureResult extends SendEmailResult {
+  fromAddress: string;
+  rawMime: string;
+  headersJson: Record<string, string | string[]>;
+  deliveryLatencyMs: number;
 }
 
 let transporterPromise: Promise<Transporter> | null = null;
@@ -177,9 +200,15 @@ export async function sendViaGmailOAuth(
 
   if (!tokenResponse.ok) {
     const errText = await tokenResponse.text().catch(() => "");
-    throw new Error(
-      `Google OAuth token refresh failed (${tokenResponse.status}): ${errText || tokenResponse.statusText}`,
-    );
+    const message = `Google OAuth token refresh failed (${tokenResponse.status}): ${errText || tokenResponse.statusText}`;
+    if (
+      tokenResponse.status === 400 ||
+      tokenResponse.status === 401 ||
+      /invalid_grant|revoked|expired/i.test(errText)
+    ) {
+      throw new GmailTokenExpiredError(message);
+    }
+    throw new Error(message);
   }
 
   const tokenJson = (await tokenResponse.json()) as {
@@ -210,9 +239,11 @@ export async function sendViaGmailOAuth(
 
   if (!sendResponse.ok) {
     const errText = await sendResponse.text().catch(() => "");
-    throw new Error(
-      `Gmail API send failed (${sendResponse.status}): ${errText || sendResponse.statusText}`,
-    );
+    const message = `Gmail API send failed (${sendResponse.status}): ${errText || sendResponse.statusText}`;
+    if (sendResponse.status === 401) {
+      throw new GmailTokenExpiredError(message);
+    }
+    throw new Error(message);
   }
 
   const sendJson = (await sendResponse.json()) as { id?: string };
@@ -223,6 +254,89 @@ export async function sendViaGmailOAuth(
   return {
     messageId: sendJson.id,
     previewUrl: null,
+  };
+}
+
+let sandboxTransporter: Transporter | null = null;
+
+function getSandboxTransporter(): Transporter {
+  if (!sandboxTransporter) {
+    sandboxTransporter = nodemailer.createTransport({
+      streamTransport: true,
+      newline: "unix",
+      buffer: true,
+    });
+  }
+  return sandboxTransporter;
+}
+
+function parseRawMimeHeaders(
+  rawMime: string,
+): Record<string, string | string[]> {
+  const splitIdx = rawMime.indexOf("\n\n");
+  const headerBlock = splitIdx === -1 ? rawMime : rawMime.slice(0, splitIdx);
+  const unfolded = headerBlock.replace(/\r?\n[ \t]+/g, " ");
+  const headers: Record<string, string | string[]> = {};
+
+  for (const line of unfolded.split(/\r?\n/)) {
+    const colonIdx = line.indexOf(":");
+    if (colonIdx <= 0) continue;
+    const key = line.slice(0, colonIdx).trim().toLowerCase();
+    const val = line.slice(colonIdx + 1).trim();
+    if (!key) continue;
+
+    const existing = headers[key];
+    if (existing === undefined) {
+      headers[key] = val;
+    } else if (Array.isArray(existing)) {
+      existing.push(val);
+    } else {
+      headers[key] = [existing, val];
+    }
+  }
+
+  return headers;
+}
+
+/**
+ * Compiles a real RFC 2822 MIME payload in memory via Nodemailer's
+ * streamTransport with ZERO external network calls for Guest Sandbox isolation.
+ */
+export async function sendViaSandboxCapture(
+  input: SendSandboxCaptureInput,
+): Promise<SandboxCaptureResult> {
+  const startedAt = Date.now();
+  const safeFromEmail = sanitizeHeaderValue(input.fromEmail);
+  const safeFromName = input.fromName ? sanitizeHeaderValue(input.fromName) : "";
+  const fromAddress = safeFromName
+    ? `${safeFromName} <${safeFromEmail}>`
+    : safeFromEmail;
+
+  const info = await getSandboxTransporter().sendMail({
+    from: fromAddress,
+    to: sanitizeHeaderValue(input.to),
+    subject: sanitizeHeaderValue(input.subject),
+    text: input.body,
+    headers: {
+      "X-RelayOps-Delivery": "sandbox",
+      "X-RelayOps-Job-Id": input.jobId,
+    },
+  });
+
+  const messageBuffer = Buffer.isBuffer(info.message)
+    ? info.message
+    : Buffer.from(String(info.message ?? ""), "utf8");
+  const rawMime = messageBuffer.toString("utf8");
+  const headersJson = parseRawMimeHeaders(rawMime);
+
+  return {
+    messageId:
+      info.messageId || `<sandbox-${input.jobId}@sandbox.relayops.local>`,
+    previewUrl: null,
+    fromAddress,
+    rawMime,
+    headersJson,
+    deliveryLatencyMs: Math.max(1, Date.now() - startedAt),
   };
 }
 

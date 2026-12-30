@@ -14,6 +14,7 @@ import {
   ChevronRight,
   Clock,
   FileSpreadsheet,
+  Info,
   Loader2,
   RefreshCw,
   ShieldAlert,
@@ -25,8 +26,10 @@ import {
   type AgentRun,
   type AgentRunStatus,
   type Sender,
+  type UserRole,
 } from "@relayops/shared";
 import { parseStructuredLeadsCsv, type StructuredLead } from "@/lib/recipients";
+import { getSenderModeBadge } from "@/lib/senderLabel";
 import { Badge, type BadgeVariant } from "./ui/Badge";
 import { Button } from "./ui/Button";
 import { EmptyState } from "./ui/EmptyState";
@@ -112,15 +115,21 @@ function formatCost(usd: number): string {
 }
 
 export interface CampaignAgentViewProps {
+  role?: UserRole;
   senders: Sender[];
   userId?: string;
+  devToken?: string;
+  onQuotaChange?: () => void;
   onCampaignScheduled: (jobCount: number) => void;
   onToast: (variant: "success" | "error", message: string) => void;
 }
 
 export function CampaignAgentView({
+  role = "developer",
   senders,
   userId,
+  devToken,
+  onQuotaChange,
   onCampaignScheduled,
   onToast,
 }: CampaignAgentViewProps) {
@@ -165,10 +174,13 @@ export function CampaignAgentView({
     (includeJson = false): Record<string, string> => {
       const headers: Record<string, string> = {};
       if (includeJson) headers["Content-Type"] = "application/json";
-      if (userId) headers["x-user-id"] = userId;
+      if (role !== "guest") {
+        if (userId) headers["x-user-id"] = userId;
+        if (devToken) headers["x-dev-token"] = devToken;
+      }
       return headers;
     },
-    [userId],
+    [role, userId, devToken],
   );
 
   const loadRunIntoPanel = useCallback((run: AgentRun) => {
@@ -196,6 +208,7 @@ export function CampaignAgentView({
     try {
       const res = await fetch("/api/agent/runs", {
         headers: buildHeaders(),
+        credentials: "include",
         cache: "no-store",
       });
       if (!res.ok) return;
@@ -249,6 +262,7 @@ export function CampaignAgentView({
       const res = await fetch("/api/agent/plan", {
         method: "POST",
         headers: buildHeaders(true),
+        credentials: "include",
         body: JSON.stringify({
           prompt: prompt.trim(),
           leads,
@@ -257,14 +271,25 @@ export function CampaignAgentView({
         }),
       });
 
-      const data = (await res.json()) as { run?: AgentRun; error?: string };
+      const data = (await res.json()) as {
+        run?: AgentRun;
+        isFallbackDemo?: boolean;
+        fallbackReason?: string;
+        error?: string;
+      };
       if (!res.ok || !data.run) {
         onToast("error", data.error || "Failed to generate campaign plan.");
         return;
       }
 
-      loadRunIntoPanel(data.run);
+      const normalizedRun: AgentRun = {
+        ...data.run,
+        ...(data.isFallbackDemo ? { isFallbackDemo: true } : {}),
+        ...(data.fallbackReason ? { fallbackReason: data.fallbackReason } : {}),
+      };
+      loadRunIntoPanel(normalizedRun);
       await fetchRuns();
+      onQuotaChange?.();
       onToast("success", "Draft plan generated. Review and approve to schedule.");
     } catch (err) {
       onToast(
@@ -313,6 +338,7 @@ export function CampaignAgentView({
       const res = await fetch(`/api/agent/runs/${activeRun.id}/approve`, {
         method: "POST",
         headers: buildHeaders(true),
+        credentials: "include",
         body: JSON.stringify({
           senderId: senderId || undefined,
           name: editName.trim(),
@@ -355,6 +381,7 @@ export function CampaignAgentView({
       const res = await fetch(`/api/agent/runs/${activeRun.id}/reject`, {
         method: "POST",
         headers: buildHeaders(),
+        credentials: "include",
       });
       const data = (await res.json()) as { run?: AgentRun; error?: string };
 
@@ -525,12 +552,8 @@ export function CampaignAgentView({
                   {(() => {
                     const activeSender =
                       senders.find((s) => s.id === senderId) ?? senders[0];
-                    const isGmail = activeSender?.sendingMode === "gmail_oauth";
-                    return (
-                      <Badge variant={isGmail ? "sent" : "neutral"}>
-                        {isGmail ? "Gmail OAuth" : "SMTP Sandbox"}
-                      </Badge>
-                    );
+                    const badge = getSenderModeBadge(activeSender, role);
+                    return <Badge variant={badge.variant}>{badge.label}</Badge>;
                   })()}
                 </div>
                 <Select
@@ -620,6 +643,24 @@ export function CampaignAgentView({
             </div>
           ) : (
             <div className="mt-4 space-y-4">
+              {activeRun.isFallbackDemo ? (
+                <div className="flex items-start gap-2.5 rounded-lg border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-xs text-amber-900">
+                  <Info
+                    className="mt-0.5 h-4 w-4 shrink-0 text-amber-700"
+                    strokeWidth={1.75}
+                  />
+                  <div>
+                    <p className="font-medium">
+                      Cached Demo Output — Live demo AI quota reached
+                    </p>
+                    <p className="mt-0.5 text-[11px] text-amber-800">
+                      You can still edit all fields below and click Approve &amp;
+                      Schedule to run the real BullMQ sandbox queue.
+                    </p>
+                  </div>
+                </div>
+              ) : null}
+
               {/* Live Capacity Forecast Banner */}
               <div
                 className={`flex items-start gap-2.5 rounded-lg border px-3.5 py-2.5 text-xs ${

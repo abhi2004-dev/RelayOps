@@ -38,6 +38,18 @@ async function main(): Promise<void> {
   if (process.env.USER_ID?.trim()) {
     headers["x-user-id"] = process.env.USER_ID.trim();
   }
+  const internalSecret =
+    process.env.NEXTAUTH_SECRET?.trim() || process.env.AUTH_SECRET?.trim();
+  if (internalSecret) {
+    headers["x-internal-secret"] = internalSecret;
+  } else if (process.env.BULL_BOARD_PASS?.trim()) {
+    const basicUser = process.env.BULL_BOARD_USER?.trim() || "admin";
+    const encoded = Buffer.from(
+      `${basicUser}:${process.env.BULL_BOARD_PASS.trim()}`,
+      "utf8",
+    ).toString("base64");
+    headers.Authorization = `Basic ${encoded}`;
+  }
 
   const campaignName = `Burst Load Test ${burstCount} (${new Date().toISOString()})`;
 

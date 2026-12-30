@@ -56,15 +56,32 @@ export function formatUtcHourWindow(nowMs: number): string {
 export function getRateLimitWindowInfo(
   senderId: string,
   nowMs = Date.now(),
-): { windowKey: string; nextHourStartMs: number } {
-  const hourBucket = formatUtcHourWindow(nowMs);
-  const windowKey = `rate:${senderId}:${hourBucket}`;
-  const nextHourStartMs = (Math.floor(nowMs / HOUR_MS) + 1) * HOUR_MS;
-  return { windowKey, nextHourStartMs };
+  windowSeconds = 3600,
+): { windowKey: string; nextHourStartMs: number; ttlSeconds: number } {
+  const safeWindowSeconds =
+    Number.isFinite(windowSeconds) && windowSeconds > 0
+      ? Math.floor(windowSeconds)
+      : 3600;
+
+  if (safeWindowSeconds === 3600) {
+    const hourBucket = formatUtcHourWindow(nowMs);
+    const windowKey = `rate:${senderId}:${hourBucket}`;
+    const nextHourStartMs = (Math.floor(nowMs / HOUR_MS) + 1) * HOUR_MS;
+    return { windowKey, nextHourStartMs, ttlSeconds: DEFAULT_WINDOW_TTL_SECONDS };
+  }
+
+  const windowMs = safeWindowSeconds * 1000;
+  const bucket = Math.floor(nowMs / windowMs);
+  const windowKey = `rate:demo:${senderId}:${bucket}`;
+  const nextHourStartMs = (bucket + 1) * windowMs;
+  const ttlSeconds = Math.max(120, safeWindowSeconds * 4);
+  return { windowKey, nextHourStartMs, ttlSeconds };
 }
 
 /**
- * Atomically checks and increments a sender's UTC hourly send counter in Redis.
+ * Atomically checks and increments a sender's rate-limit counter in Redis.
+ * Developer Mode uses `windowSeconds = 3600` (`rate:<senderId>:<YYYYMMDDHH>`).
+ * Guest Mode uses `windowSeconds = 60` (`rate:demo:<senderId>:<epochMinute>`).
  * When current >= limit, returns allowed=false without incrementing.
  */
 export async function checkAndConsumeHourlyLimit(
@@ -72,11 +89,13 @@ export async function checkAndConsumeHourlyLimit(
   senderId: string,
   limit: number,
   nowMs = Date.now(),
+  windowSeconds = 3600,
 ): Promise<RateLimitCheckResult> {
   const safeLimit = Math.max(1, Math.floor(limit));
-  const { windowKey, nextHourStartMs } = getRateLimitWindowInfo(
+  const { windowKey, nextHourStartMs, ttlSeconds } = getRateLimitWindowInfo(
     senderId,
     nowMs,
+    windowSeconds,
   );
 
   const raw = (await redis.eval(
@@ -84,7 +103,7 @@ export async function checkAndConsumeHourlyLimit(
     1,
     windowKey,
     safeLimit,
-    DEFAULT_WINDOW_TTL_SECONDS,
+    ttlSeconds,
   )) as [number | string, number | string];
 
   const allowed = Number(raw[0]) === 1;

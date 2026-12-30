@@ -158,9 +158,18 @@ export async function planCampaignWithAgent(
     senderId: string;
     senderEmail: string;
     request: AgentPlanRequest;
+    maxRecipientsOverride?: number;
+    windowSeconds?: number;
   },
 ): Promise<{ run: AgentRun; draft: AgentCampaignDraft }> {
-  const maxRecipients = parsePositiveInt(process.env.MAX_AGENT_RECIPIENTS, 50);
+  const configuredMaxRecipients = parsePositiveInt(
+    process.env.MAX_AGENT_RECIPIENTS,
+    50,
+  );
+  const maxRecipients = params.maxRecipientsOverride
+    ? Math.min(configuredMaxRecipients, params.maxRecipientsOverride)
+    : configuredMaxRecipients;
+  const windowSeconds = params.windowSeconds ?? 3600;
   const maxDailyTokens = parsePositiveInt(
     process.env.MAX_DAILY_AGENT_TOKENS,
     200_000,
@@ -245,6 +254,7 @@ export async function planCampaignWithAgent(
       const { windowKey, nextHourStartMs } = getRateLimitWindowInfo(
         senderId,
         startAtMs,
+        windowSeconds,
       );
       let currentHourUsed = 0;
       try {
@@ -261,12 +271,12 @@ export async function planCampaignWithAgent(
         startAtMs + Math.max(0, recipientCount - 1) * delayMs;
       if (willSpillOverNextHour) {
         const overflowCount = recipientCount - remainingThisHour;
-        const extraHours = Math.floor((overflowCount - 1) / hourlyLimit);
-        const remainderInFinalHour = (overflowCount - 1) % hourlyLimit;
+        const extraWindows = Math.floor((overflowCount - 1) / hourlyLimit);
+        const remainderInFinalWindow = (overflowCount - 1) % hourlyLimit;
         estimatedFinishMs =
           nextHourStartMs +
-          extraHours * HOUR_MS +
-          remainderInFinalHour * delayMs;
+          extraWindows * (windowSeconds * 1000 || HOUR_MS) +
+          remainderInFinalWindow * delayMs;
       }
 
       latestPreview = {

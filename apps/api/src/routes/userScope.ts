@@ -11,6 +11,7 @@ export type ExplicitUserIdResult =
 
 /**
  * Extracts an explicit userId from `x-user-id` header or `userId` query param.
+ * Only honored by server-side internal developer auth; ignored for guests.
  */
 export function extractExplicitUserId(req: Request): ExplicitUserIdResult {
   const headerVal = req.header("x-user-id");
@@ -31,35 +32,15 @@ export function extractExplicitUserId(req: Request): ExplicitUserIdResult {
 }
 
 /**
- * Resolves the active user ID for user-scoped endpoints, falling back to the
- * seeded default user when no explicit user ID is provided.
+ * Resolves the active user ID strictly from `req.auth` set by `createAuthMiddleware`.
+ * Never trusts client-supplied headers or query params without verified auth.
  */
 export async function resolveScopedUserId(
-  pool: Pool,
+  _pool: Pool,
   req: Request,
-): Promise<{ status: 200; userId: string } | { status: 400 | 404; error: string }> {
-  const explicit = extractExplicitUserId(req);
-  if (explicit.kind === "invalid") {
-    return { status: 400, error: "Invalid userId format; expected UUID" };
+): Promise<{ status: 200; userId: string } | { status: 401; error: string }> {
+  if (!req.auth?.userId) {
+    return { status: 401, error: "Authentication required" };
   }
-
-  if (explicit.kind === "ok") {
-    const found = await pool.query<{ id: string }>(
-      "SELECT id FROM users WHERE id = $1 LIMIT 1",
-      [explicit.userId],
-    );
-    if (!found.rows[0]) {
-      return { status: 404, error: "User not found" };
-    }
-    return { status: 200, userId: found.rows[0].id };
-  }
-
-  const fallback = await pool.query<{ id: string }>(
-    "SELECT id FROM users ORDER BY created_at ASC LIMIT 1",
-  );
-  if (!fallback.rows[0]) {
-    return { status: 404, error: "No default user available" };
-  }
-
-  return { status: 200, userId: fallback.rows[0].id };
+  return { status: 200, userId: req.auth.userId };
 }

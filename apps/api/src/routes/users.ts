@@ -14,7 +14,21 @@ import {
   type SenderRow,
   type UserRow,
 } from "../db/mappers";
+import { requireDeveloper } from "../middleware/auth";
 import { encryptSecret } from "../utils/tokenCrypto";
+
+function isEmailAllowedForDeveloper(email: string): boolean {
+  const raw = process.env.ALLOWED_DEV_EMAILS?.trim();
+  if (!raw) return true;
+  const allowed = raw
+    .split(",")
+    .map((entry) => entry.trim().toLowerCase())
+    .filter(Boolean);
+  if (allowed.length === 0) return true;
+  const normalized = email.trim().toLowerCase();
+  if (normalized === "demo@relayops.local") return true;
+  return allowed.includes(normalized);
+}
 
 function timingSafeMatch(a: string, b: string): boolean {
   const hashA = crypto.createHash("sha256").update(a).digest();
@@ -27,6 +41,7 @@ export function createUsersRouter(deps: { pool: Pool }): Router {
 
   router.post(
     "/users/sync",
+    requireDeveloper,
     async (req: Request, res: Response, next: NextFunction) => {
       const parsed = SyncUserSchema.safeParse(req.body);
       if (!parsed.success) {
@@ -43,6 +58,13 @@ export function createUsersRouter(deps: { pool: Pool }): Router {
         googleId = null,
         refreshToken = null,
       } = parsed.data;
+
+      if (!isEmailAllowedForDeveloper(email)) {
+        res.status(403).json({
+          error: "Forbidden: account is not in ALLOWED_DEV_EMAILS",
+        });
+        return;
+      }
 
       if (refreshToken) {
         const expectedSecret =
@@ -101,6 +123,7 @@ export function createUsersRouter(deps: { pool: Pool }): Router {
              name,
              hourly_limit,
              sending_mode,
+             oauth_status,
              oauth_connected_at,
              (oauth_refresh_token_enc IS NOT NULL) AS has_oauth_token,
              created_at
@@ -122,6 +145,7 @@ export function createUsersRouter(deps: { pool: Pool }): Router {
                SET email = $1,
                    name = COALESCE($2, name),
                    sending_mode = 'gmail_oauth',
+                   oauth_status = 'connected',
                    oauth_refresh_token_enc = $3,
                    oauth_connected_at = NOW()
                WHERE id = $4
@@ -132,6 +156,7 @@ export function createUsersRouter(deps: { pool: Pool }): Router {
                  name,
                  hourly_limit,
                  sending_mode,
+                 oauth_status,
                  oauth_connected_at,
                  (oauth_refresh_token_enc IS NOT NULL) AS has_oauth_token,
                  created_at`,
@@ -145,10 +170,11 @@ export function createUsersRouter(deps: { pool: Pool }): Router {
                  email,
                  name,
                  sending_mode,
+                 oauth_status,
                  oauth_refresh_token_enc,
                  oauth_connected_at
                )
-               VALUES ($1, $2, $3, 'gmail_oauth', $4, NOW())
+               VALUES ($1, $2, $3, 'gmail_oauth', 'connected', $4, NOW())
                RETURNING
                  id,
                  user_id,
@@ -156,6 +182,7 @@ export function createUsersRouter(deps: { pool: Pool }): Router {
                  name,
                  hourly_limit,
                  sending_mode,
+                 oauth_status,
                  oauth_connected_at,
                  (oauth_refresh_token_enc IS NOT NULL) AS has_oauth_token,
                  created_at`,
@@ -169,8 +196,8 @@ export function createUsersRouter(deps: { pool: Pool }): Router {
             : "sender@relayops.local";
 
           const insertedSender = await client.query<SenderRow>(
-            `INSERT INTO senders (user_id, email, name, sending_mode)
-             VALUES ($1, $2, $3, 'smtp')
+            `INSERT INTO senders (user_id, email, name, sending_mode, oauth_status)
+             VALUES ($1, $2, $3, 'smtp', 'none')
              RETURNING
                id,
                user_id,
@@ -178,6 +205,7 @@ export function createUsersRouter(deps: { pool: Pool }): Router {
                name,
                hourly_limit,
                sending_mode,
+               oauth_status,
                oauth_connected_at,
                (oauth_refresh_token_enc IS NOT NULL) AS has_oauth_token,
                created_at`,

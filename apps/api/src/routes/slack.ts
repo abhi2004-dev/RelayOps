@@ -10,6 +10,7 @@ import {
   mapSlackConnectionRow,
   type SlackConnectionRow,
 } from "../db/mappers";
+import { requireDeveloper } from "../middleware/auth";
 import { resolveScopedUserId } from "./userScope";
 
 export function createSlackRouter(deps: { pool: Pool }): Router {
@@ -17,6 +18,7 @@ export function createSlackRouter(deps: { pool: Pool }): Router {
 
   router.get(
     "/integrations/slack",
+    requireDeveloper,
     async (req: Request, res: Response, next: NextFunction) => {
       try {
         const resolved = await resolveScopedUserId(deps.pool, req);
@@ -47,6 +49,7 @@ export function createSlackRouter(deps: { pool: Pool }): Router {
 
   router.post(
     "/integrations/slack",
+    requireDeveloper,
     async (req: Request, res: Response, next: NextFunction) => {
       const parsed = SaveSlackConnectionSchema.safeParse(req.body);
       if (!parsed.success) {
@@ -86,6 +89,7 @@ export function createSlackRouter(deps: { pool: Pool }): Router {
 
   router.delete(
     "/integrations/slack",
+    requireDeveloper,
     async (req: Request, res: Response, next: NextFunction) => {
       try {
         const resolved = await resolveScopedUserId(deps.pool, req);
@@ -108,6 +112,7 @@ export function createSlackRouter(deps: { pool: Pool }): Router {
 
   router.post(
     "/integrations/slack/test",
+    requireDeveloper,
     async (req: Request, res: Response, next: NextFunction) => {
       try {
         const resolved = await resolveScopedUserId(deps.pool, req);

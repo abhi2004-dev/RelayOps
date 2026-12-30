@@ -1,29 +1,50 @@
 import type { Pool, PoolClient } from "pg";
-import type { CreateCampaignInput } from "@relayops/shared";
+import type { CreateCampaignInput, UserRole } from "@relayops/shared";
 import type { CampaignRow, EmailJobRow } from "../db/mappers";
 import type { EnqueueEmailJobFn } from "../queue/emailQueue";
 
 export interface ResolvedSender {
   id: string;
   user_id: string;
+  sending_mode?: string;
 }
 
 export async function resolveCampaignSender(
   pool: Pool,
   senderId?: string,
   userId?: string,
+  role: UserRole = "developer",
 ): Promise<ResolvedSender | null> {
-  if (senderId) {
-    const res = await pool.query<ResolvedSender>(
-      "SELECT id, user_id FROM senders WHERE id = $1 LIMIT 1",
-      [senderId],
+  // Guests are strictly bound to their own sandbox_capture sender; ignore any client senderId
+  if (role === "guest") {
+    if (!userId) return null;
+    const guestSender = await pool.query<ResolvedSender>(
+      `SELECT id, user_id, sending_mode
+       FROM senders
+       WHERE user_id = $1 AND sending_mode = 'sandbox_capture'
+       ORDER BY created_at ASC
+       LIMIT 1`,
+      [userId],
     );
+    return guestSender.rows[0] ?? null;
+  }
+
+  if (senderId) {
+    const res = userId
+      ? await pool.query<ResolvedSender>(
+          "SELECT id, user_id, sending_mode FROM senders WHERE id = $1 AND user_id = $2 LIMIT 1",
+          [senderId, userId],
+        )
+      : await pool.query<ResolvedSender>(
+          "SELECT id, user_id, sending_mode FROM senders WHERE id = $1 LIMIT 1",
+          [senderId],
+        );
     return res.rows[0] ?? null;
   }
 
   if (userId) {
     const byUser = await pool.query<ResolvedSender>(
-      "SELECT id, user_id FROM senders WHERE user_id = $1 ORDER BY created_at ASC LIMIT 1",
+      "SELECT id, user_id, sending_mode FROM senders WHERE user_id = $1 ORDER BY created_at ASC LIMIT 1",
       [userId],
     );
     if (byUser.rows[0]) {
@@ -32,7 +53,12 @@ export async function resolveCampaignSender(
   }
 
   const fallback = await pool.query<ResolvedSender>(
-    "SELECT id, user_id FROM senders ORDER BY created_at ASC LIMIT 1",
+    `SELECT s.id, s.user_id, s.sending_mode
+     FROM senders s
+     JOIN users u ON u.id = s.user_id
+     WHERE u.role = 'developer'
+     ORDER BY s.created_at ASC
+     LIMIT 1`,
   );
   return fallback.rows[0] ?? null;
 }

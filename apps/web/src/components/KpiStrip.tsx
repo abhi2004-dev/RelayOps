@@ -1,12 +1,14 @@
-import type { DashboardStats } from "@relayops/shared";
+import type { DashboardStats, UserRole } from "@relayops/shared";
 import { Skeleton } from "./ui/Skeleton";
 
 export function KpiStrip({
   stats,
   loading,
+  role = "developer",
 }: {
   stats: DashboardStats | null;
   loading: boolean;
+  role?: UserRole;
 }) {
   if (loading && !stats) {
     return (
@@ -25,6 +27,7 @@ export function KpiStrip({
     );
   }
 
+  const isGuest = role === "guest";
   const scheduled = stats?.scheduled ?? 0;
   const sent = stats?.sent ?? 0;
   const failed = stats?.failed ?? 0;
@@ -54,7 +57,7 @@ export function KpiStrip({
           {sent}
         </p>
         <p className="mt-1 text-xs text-zinc-500">
-          Delivered via SMTP
+          {isGuest ? "Captured in Virtual Sandbox" : "Delivered via SMTP / Gmail"}
         </p>
       </div>
 
@@ -72,7 +75,7 @@ export function KpiStrip({
 
       <div className="rounded-xl border border-zinc-200 bg-white p-4">
         <p className="text-xs font-medium uppercase tracking-wider text-zinc-500">
-          Hourly Rate Usage
+          {isGuest ? "Rate Window (60s Demo · Prod: 1hr)" : "Hourly Rate Usage"}
         </p>
         <p className="mt-2 font-mono text-2xl font-semibold tabular-nums text-zinc-950">
           {currentHourSent}{" "}

@@ -5,12 +5,16 @@ import type {
   AgentToolTraceEntry,
   Campaign,
   CampaignWithCounts,
+  CleanupState,
   EmailJob,
   EmailStatus,
+  OAuthStatus,
+  SandboxMessage,
   Sender,
   SendingMode,
   SlackConnection,
   User,
+  UserRole,
 } from "@relayops/shared";
 
 export interface AgentRunRow {
@@ -36,6 +40,9 @@ export interface UserRow {
   email: string;
   name: string | null;
   google_id: string | null;
+  role?: UserRole | string | null;
+  expires_at?: Date | string | null;
+  cleanup_state?: CleanupState | string | null;
   created_at: Date | string;
 }
 
@@ -54,8 +61,24 @@ export interface SenderRow {
   name: string | null;
   hourly_limit: number;
   sending_mode?: SendingMode | string | null;
+  oauth_status?: OAuthStatus | string | null;
   oauth_connected_at?: Date | string | null;
   has_oauth_token?: boolean;
+  created_at: Date | string;
+}
+
+export interface SandboxMessageRow {
+  id: string;
+  user_id: string;
+  email_job_id: string;
+  campaign_id: string | null;
+  from_address: string;
+  to_address: string;
+  subject: string;
+  text_body: string;
+  raw_mime: string;
+  headers_json: Record<string, string | string[]> | string;
+  delivery_latency_ms: number;
   created_at: Date | string;
 }
 
@@ -135,11 +158,18 @@ export function mapAgentRunRow(row: AgentRunRow): AgentRun {
 }
 
 export function mapUserRow(row: UserRow): User {
+  const role: UserRole = row.role === "guest" ? "guest" : "developer";
+  const cleanupState: CleanupState =
+    row.cleanup_state === "expiring" ? "expiring" : "active";
+
   return {
     id: row.id,
     email: row.email,
     name: row.name,
     googleId: row.google_id,
+    role,
+    expiresAt: row.expires_at ? toIso(row.expires_at) : null,
+    cleanupState,
     createdAt: toIso(row.created_at),
   };
 }
@@ -158,9 +188,23 @@ export function mapSlackConnectionRow(
 
 export function mapSenderRow(row: SenderRow): Sender {
   const mode: SendingMode =
-    row.sending_mode === "gmail_oauth" ? "gmail_oauth" : "smtp";
+    row.sending_mode === "gmail_oauth"
+      ? "gmail_oauth"
+      : row.sending_mode === "sandbox_capture"
+        ? "sandbox_capture"
+        : "smtp";
+
+  const oauthStatus: OAuthStatus =
+    row.oauth_status === "expired"
+      ? "expired"
+      : row.oauth_status === "none" || mode === "sandbox_capture"
+        ? "none"
+        : "connected";
+
   const oauthConnected = Boolean(
-    mode === "gmail_oauth" && (row.oauth_connected_at || row.has_oauth_token),
+    mode === "gmail_oauth" &&
+      oauthStatus === "connected" &&
+      (row.oauth_connected_at || row.has_oauth_token),
   );
 
   return {
@@ -170,10 +214,35 @@ export function mapSenderRow(row: SenderRow): Sender {
     name: row.name,
     hourlyLimit: row.hourly_limit,
     sendingMode: mode,
+    oauthStatus,
     oauthConnected,
     oauthConnectedAt: row.oauth_connected_at
       ? toIso(row.oauth_connected_at)
       : null,
+    createdAt: toIso(row.created_at),
+  };
+}
+
+export function mapSandboxMessageRow(
+  row: SandboxMessageRow,
+): SandboxMessage {
+  const headersJson =
+    typeof row.headers_json === "string"
+      ? (JSON.parse(row.headers_json) as Record<string, string | string[]>)
+      : (row.headers_json ?? {});
+
+  return {
+    id: row.id,
+    userId: row.user_id,
+    emailJobId: row.email_job_id,
+    campaignId: row.campaign_id,
+    fromAddress: row.from_address,
+    toAddress: row.to_address,
+    subject: row.subject,
+    textBody: row.text_body,
+    rawMime: row.raw_mime,
+    headersJson,
+    deliveryLatencyMs: Number(row.delivery_latency_ms ?? 0),
     createdAt: toIso(row.created_at),
   };
 }

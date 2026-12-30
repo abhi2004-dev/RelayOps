@@ -11,6 +11,7 @@
     "start": "node dist/server.js",
     "start:worker": "node dist/worker.js",
     "test:limiter": "tsx src/scripts/testRateLimiter.ts",
+    "test:sandbox": "tsx src/scripts/verifySandboxGuard.ts",
     "eval:replies": "tsx src/scripts/runReplyEval.ts",
     "test:burst": "tsx src/scripts/loadTest1000.ts"
   },

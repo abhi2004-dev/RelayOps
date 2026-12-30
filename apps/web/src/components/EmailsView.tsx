@@ -1,7 +1,12 @@
 "use client";
 
 import { ArrowUpRight, Mail, RefreshCw, Search } from "lucide-react";
-import type { DashboardStats, EmailJob, EmailStatus } from "@relayops/shared";
+import type {
+  DashboardStats,
+  EmailJob,
+  EmailStatus,
+  UserRole,
+} from "@relayops/shared";
 import { Badge } from "./ui/Badge";
 import { Button } from "./ui/Button";
 import { EmptyState } from "./ui/EmptyState";
@@ -18,6 +23,7 @@ import {
 export type EmailTab = "scheduled" | "sent" | "failed" | "all";
 
 export interface EmailsViewProps {
+  role?: UserRole;
   emails: EmailJob[];
   stats: DashboardStats | null;
   loading: boolean;
@@ -48,6 +54,7 @@ function statusBadgeVariant(status: EmailStatus) {
 }
 
 export function EmailsView({
+  role = "developer",
   emails,
   stats,
   loading,
@@ -223,7 +230,12 @@ export function EmailsView({
                   {email.attempts}
                 </TableCell>
                 <TableCell className="text-right">
-                  {email.status === "sent" && email.previewUrl ? (
+                  {role === "guest" && email.status === "sent" ? (
+                    <span className="inline-flex items-center gap-1 text-xs font-medium text-blue-600">
+                      Inspect Sandbox
+                      <ArrowUpRight className="h-3.5 w-3.5" strokeWidth={1.75} />
+                    </span>
+                  ) : email.status === "sent" && email.previewUrl ? (
                     <a
                       href={email.previewUrl}
                       target="_blank"

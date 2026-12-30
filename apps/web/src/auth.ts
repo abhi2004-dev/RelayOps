@@ -18,6 +18,20 @@ export function getInternalApiUrl(): string {
   );
 }
 
+export function isAllowedDeveloperEmail(
+  email: string | null | undefined,
+): boolean {
+  const rawAllowed = process.env.ALLOWED_DEV_EMAILS?.trim();
+  if (!rawAllowed) return true;
+  const allowed = rawAllowed
+    .split(",")
+    .map((entry) => entry.trim().toLowerCase())
+    .filter(Boolean);
+  if (allowed.length === 0) return true;
+  const normalized = email?.trim().toLowerCase();
+  return Boolean(normalized && allowed.includes(normalized));
+}
+
 export async function syncUserWithApi(params: {
   email: string;
   name?: string | null;
@@ -70,7 +84,6 @@ export const { handlers, signIn, signOut, auth } = NextAuth({
           scope:
             "openid email profile https://www.googleapis.com/auth/gmail.send",
           access_type: "offline",
-          prompt: "consent",
         },
       },
     }),
@@ -81,6 +94,12 @@ export const { handlers, signIn, signOut, auth } = NextAuth({
     signIn: "/login",
   },
   callbacks: {
+    async signIn({ user }) {
+      if (!isAllowedDeveloperEmail(user.email)) {
+        return "/login?error=DevOnly";
+      }
+      return true;
+    },
     async jwt({ token, user, account }) {
       const email = user?.email ?? token.email;
       const isGoogleSignIn = account?.provider === "google";

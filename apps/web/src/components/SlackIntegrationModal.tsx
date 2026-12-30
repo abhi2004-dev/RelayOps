@@ -11,6 +11,7 @@ export interface SlackIntegrationModalProps {
   open: boolean;
   onClose: () => void;
   userId?: string;
+  devToken?: string;
   onSuccess: (message: string) => void;
   onError: (message: string) => void;
 }
@@ -19,6 +20,7 @@ export function SlackIntegrationModal({
   open,
   onClose,
   userId,
+  devToken,
   onSuccess,
   onError,
 }: SlackIntegrationModalProps) {
@@ -41,6 +43,7 @@ export function SlackIntegrationModal({
 
     const headers: Record<string, string> = {};
     if (userId) headers["x-user-id"] = userId;
+    if (devToken) headers["x-dev-token"] = devToken;
 
     fetch("/api/integrations/slack", { headers, cache: "no-store" })
       .then(async (res) => {
@@ -84,6 +87,7 @@ export function SlackIntegrationModal({
         "Content-Type": "application/json",
       };
       if (userId) headers["x-user-id"] = userId;
+      if (devToken) headers["x-dev-token"] = devToken;
 
       const res = await fetch("/api/integrations/slack", {
         method: "POST",
@@ -117,6 +121,7 @@ export function SlackIntegrationModal({
     try {
       const headers: Record<string, string> = {};
       if (userId) headers["x-user-id"] = userId;
+      if (devToken) headers["x-dev-token"] = devToken;
 
       const res = await fetch("/api/integrations/slack/test", {
         method: "POST",
@@ -142,6 +147,7 @@ export function SlackIntegrationModal({
     try {
       const headers: Record<string, string> = {};
       if (userId) headers["x-user-id"] = userId;
+      if (devToken) headers["x-dev-token"] = devToken;
 
       const res = await fetch("/api/integrations/slack", {
         method: "DELETE",

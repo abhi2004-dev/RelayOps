@@ -1,12 +1,13 @@
 "use client";
 
 import { useState, type FormEvent } from "react";
-import { Loader2, MessageSquareCode, ShieldCheck } from "lucide-react";
+import { Info, Loader2, MessageSquareCode, ShieldCheck } from "lucide-react";
 import type {
   AgentRun,
   ReplyTriageAction,
   ReplyTriageLabel,
   ReplyTriageResult,
+  UserRole,
 } from "@relayops/shared";
 import { Badge, type BadgeVariant } from "./ui/Badge";
 import { Button } from "./ui/Button";
@@ -77,10 +78,16 @@ function formatActionLabel(action: ReplyTriageAction): string {
 }
 
 export function ReplyTriageView({
+  role = "developer",
   userId,
+  devToken,
+  onQuotaChange,
   onToast,
 }: {
+  role?: UserRole;
   userId?: string;
+  devToken?: string;
+  onQuotaChange?: () => void;
   onToast: (variant: "success" | "error", message: string) => void;
 }) {
   const [replyText, setReplyText] = useState("");
@@ -105,11 +112,15 @@ export function ReplyTriageView({
       const headers: Record<string, string> = {
         "Content-Type": "application/json",
       };
-      if (userId) headers["x-user-id"] = userId;
+      if (role !== "guest") {
+        if (userId) headers["x-user-id"] = userId;
+        if (devToken) headers["x-dev-token"] = devToken;
+      }
 
       const res = await fetch("/api/agent/triage-reply", {
         method: "POST",
         headers,
+        credentials: "include",
         body: JSON.stringify({
           replyText: replyText.trim(),
           ...(senderEmail.trim() ? { senderEmail: senderEmail.trim() } : {}),
@@ -119,6 +130,8 @@ export function ReplyTriageView({
       const data = (await res.json()) as {
         result?: ReplyTriageResult;
         run?: AgentRun;
+        isFallbackDemo?: boolean;
+        fallbackReason?: string;
         error?: string;
       };
 
@@ -128,7 +141,18 @@ export function ReplyTriageView({
       }
 
       setResult(data.result);
-      setRunMeta(data.run ?? null);
+      setRunMeta(
+        data.run
+          ? {
+              ...data.run,
+              ...(data.isFallbackDemo ? { isFallbackDemo: true } : {}),
+              ...(data.fallbackReason
+                ? { fallbackReason: data.fallbackReason }
+                : {}),
+            }
+          : null,
+      );
+      onQuotaChange?.();
     } catch (err) {
       onToast(
         "error",
@@ -254,6 +278,19 @@ export function ReplyTriageView({
           </div>
         ) : (
           <div className="mt-4 space-y-5">
+            {runMeta?.isFallbackDemo ? (
+              <div className="flex items-start gap-2.5 rounded-lg border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-xs text-amber-900">
+                <Info
+                  className="mt-0.5 h-4 w-4 shrink-0 text-amber-700"
+                  strokeWidth={1.75}
+                />
+                <span>
+                  <strong className="font-medium">Cached Demo Output</strong> —{" "}
+                  Live demo AI quota reached.
+                </span>
+              </div>
+            ) : null}
+
             <div className="flex items-center justify-between rounded-xl border border-zinc-200 bg-zinc-50 p-4">
               <div>
                 <p className="text-xs font-medium uppercase tracking-wider text-zinc-500">

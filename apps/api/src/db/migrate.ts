@@ -138,11 +138,44 @@ const MIGRATIONS: Migration[] = [
         ADD COLUMN IF NOT EXISTS oauth_connected_at TIMESTAMPTZ;
     `,
   },
+  {
+    version: "004_guest_sandbox_mode",
+    sql: `
+      ALTER TABLE users
+        ADD COLUMN IF NOT EXISTS role TEXT NOT NULL DEFAULT 'developer',
+        ADD COLUMN IF NOT EXISTS expires_at TIMESTAMPTZ NULL,
+        ADD COLUMN IF NOT EXISTS cleanup_state TEXT NOT NULL DEFAULT 'active';
+
+      CREATE INDEX IF NOT EXISTS idx_users_guest_cleanup
+        ON users (role, cleanup_state, expires_at);
+
+      ALTER TABLE senders
+        ADD COLUMN IF NOT EXISTS oauth_status TEXT NOT NULL DEFAULT 'connected';
+
+      CREATE TABLE IF NOT EXISTS sandbox_messages (
+        id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+        user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        email_job_id UUID UNIQUE NOT NULL REFERENCES email_jobs(id) ON DELETE CASCADE,
+        campaign_id UUID REFERENCES campaigns(id) ON DELETE CASCADE,
+        from_address TEXT NOT NULL,
+        to_address TEXT NOT NULL,
+        subject TEXT NOT NULL,
+        text_body TEXT NOT NULL,
+        raw_mime TEXT NOT NULL,
+        headers_json JSONB NOT NULL DEFAULT '{}'::jsonb,
+        delivery_latency_ms INTEGER NOT NULL DEFAULT 0,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_sandbox_messages_user_created
+        ON sandbox_messages (user_id, created_at DESC);
+    `,
+  },
 ];
 
 async function seedDefaults(client: PoolClient): Promise<void> {
   const existingUser = await client.query<{ id: string }>(
-    "SELECT id FROM users ORDER BY created_at ASC LIMIT 1",
+    "SELECT id FROM users WHERE role = 'developer' ORDER BY created_at ASC LIMIT 1",
   );
 
   let defaultUserId = existingUser.rows[0]?.id;
@@ -172,7 +205,12 @@ async function seedDefaults(client: PoolClient): Promise<void> {
   }
 
   const existingSender = await client.query<{ id: string; email: string }>(
-    "SELECT id, email FROM senders ORDER BY created_at ASC LIMIT 1",
+    `SELECT s.id, s.email
+     FROM senders s
+     JOIN users u ON u.id = s.user_id
+     WHERE u.role = 'developer'
+     ORDER BY s.created_at ASC
+     LIMIT 1`,
   );
 
   if (existingSender.rows.length === 0) {

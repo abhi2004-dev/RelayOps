@@ -1,13 +1,18 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
+import { useRouter } from "next/navigation";
+import { AlertTriangle } from "lucide-react";
 import {
   HealthResponseSchema,
   type CampaignWithCounts,
   type DashboardStats,
   type EmailJob,
+  type GuestQuotas,
+  type GuestSessionStatus,
   type HealthResponse,
   type Sender,
+  type UserRole,
 } from "@relayops/shared";
 import { AppShell, type AppShellUser, type NavSection } from "./AppShell";
 import { CampaignAgentView } from "./CampaignAgentView";
@@ -15,20 +20,47 @@ import { CampaignsView } from "./CampaignsView";
 import { ComposeCampaignModal } from "./ComposeCampaignModal";
 import { EmailDetailDrawer } from "./EmailDetailDrawer";
 import { EmailsView, type EmailTab } from "./EmailsView";
+import { GuestBanner } from "./GuestBanner";
 import { KpiStrip } from "./KpiStrip";
 import { ReplyTriageView } from "./ReplyTriageView";
 import { SlackIntegrationModal } from "./SlackIntegrationModal";
+import { Button } from "./ui/Button";
 import { ToastContainer, type ToastItem } from "./ui/Toast";
 
 export interface DashboardClientProps {
+  role?: UserRole;
+  initialGuestSession?: GuestSessionStatus | null;
   user: AppShellUser;
+  devToken?: string;
   onSignOut: () => Promise<void>;
+  onReconnectGmail?: () => Promise<void>;
 }
 
-export function DashboardClient({ user, onSignOut }: DashboardClientProps) {
+export function DashboardClient({
+  role = "developer",
+  initialGuestSession = null,
+  user,
+  devToken,
+  onSignOut,
+  onReconnectGmail,
+}: DashboardClientProps) {
+  const router = useRouter();
+  const isGuest = role === "guest";
+
   const [resolvedUserId, setResolvedUserId] = useState<string | undefined>(
     user.id,
   );
+  const [guestExpiresAt, setGuestExpiresAt] = useState<string>(
+    initialGuestSession?.expiresAt ??
+      new Date(Date.now() + 60 * 60_000).toISOString(),
+  );
+  const [guestQuotas, setGuestQuotas] = useState<GuestQuotas | null>(
+    initialGuestSession?.quotas ?? null,
+  );
+  const [runningDemoBurst, setRunningDemoBurst] = useState(false);
+  const [resettingDemo, setResettingDemo] = useState(false);
+  const [exitingDemo, setExitingDemo] = useState(false);
+
   const [activeSection, setActiveSection] = useState<NavSection>("emails");
   const [activeTab, setActiveTab] = useState<EmailTab>("scheduled");
   const [searchQuery, setSearchQuery] = useState("");
@@ -71,16 +103,20 @@ export function DashboardClient({ user, onSignOut }: DashboardClientProps) {
     setToasts((prev) => prev.filter((item) => item.id !== id));
   }, []);
 
-  // Ensure user is synced in Postgres even if initial OAuth sync missed transient API boot
+  // Developer Mode only: sync user on mount if SSR missed transient API boot
   useEffect(() => {
-    if (syncedOnMount.current || !user.email) return;
+    if (isGuest || syncedOnMount.current || !user.email) return;
     syncedOnMount.current = true;
 
-    if (resolvedUserId) return;
+    if (resolvedUserId || !devToken) return;
 
     fetch("/api/users/sync", {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: {
+        "Content-Type": "application/json",
+        "x-dev-token": devToken,
+      },
+      credentials: "include",
       body: JSON.stringify({
         email: user.email,
         name: user.name ?? null,
@@ -94,11 +130,10 @@ export function DashboardClient({ user, onSignOut }: DashboardClientProps) {
         }
       })
       .catch(() => {
-        // Non-fatal fallback; API routes fall back to default user if needed
+        // Non-fatal fallback
       });
-  }, [user.email, user.name, resolvedUserId]);
+  }, [isGuest, user.email, user.name, resolvedUserId, devToken]);
 
-  // Debounce search input
   useEffect(() => {
     const timer = setTimeout(() => {
       setDebouncedQuery(searchQuery.trim());
@@ -107,8 +142,39 @@ export function DashboardClient({ user, onSignOut }: DashboardClientProps) {
   }, [searchQuery]);
 
   const buildHeaders = useCallback((): Record<string, string> => {
-    return resolvedUserId ? { "x-user-id": resolvedUserId } : {};
-  }, [resolvedUserId]);
+    if (isGuest) return {};
+    const headers: Record<string, string> = {};
+    if (resolvedUserId) headers["x-user-id"] = resolvedUserId;
+    if (devToken) headers["x-dev-token"] = devToken;
+    return headers;
+  }, [isGuest, resolvedUserId, devToken]);
+
+  const handleSessionExpiredRedirect = useCallback(() => {
+    if (isGuest) {
+      router.push("/login");
+      router.refresh();
+    }
+  }, [isGuest, router]);
+
+  const fetchGuestMe = useCallback(async () => {
+    if (!isGuest) return;
+    try {
+      const res = await fetch("/api/guest/me", {
+        credentials: "include",
+        cache: "no-store",
+      });
+      if (res.status === 401) {
+        handleSessionExpiredRedirect();
+        return;
+      }
+      if (!res.ok) return;
+      const data = (await res.json()) as GuestSessionStatus;
+      if (data.expiresAt) setGuestExpiresAt(data.expiresAt);
+      if (data.quotas) setGuestQuotas(data.quotas);
+    } catch {
+      // Non-fatal
+    }
+  }, [isGuest, handleSessionExpiredRedirect]);
 
   const fetchHealth = useCallback(async () => {
     try {
@@ -130,15 +196,20 @@ export function DashboardClient({ user, onSignOut }: DashboardClientProps) {
     try {
       const res = await fetch("/api/stats", {
         headers: buildHeaders(),
+        credentials: "include",
         cache: "no-store",
       });
+      if (res.status === 401) {
+        handleSessionExpiredRedirect();
+        return;
+      }
       if (!res.ok) return;
       const data = (await res.json()) as DashboardStats;
       setStats(data);
     } finally {
       setStatsLoading(false);
     }
-  }, [buildHeaders]);
+  }, [buildHeaders, handleSessionExpiredRedirect]);
 
   const fetchEmails = useCallback(async () => {
     setEmailsLoading(true);
@@ -155,35 +226,46 @@ export function DashboardClient({ user, onSignOut }: DashboardClientProps) {
 
       const res = await fetch(`/api/emails?${params.toString()}`, {
         headers: buildHeaders(),
+        credentials: "include",
         cache: "no-store",
       });
+      if (res.status === 401) {
+        handleSessionExpiredRedirect();
+        return;
+      }
       if (!res.ok) return;
       const data = (await res.json()) as { emails: EmailJob[] };
       setEmails(data.emails ?? []);
     } finally {
       setEmailsLoading(false);
     }
-  }, [activeTab, debouncedQuery, buildHeaders]);
+  }, [activeTab, debouncedQuery, buildHeaders, handleSessionExpiredRedirect]);
 
   const fetchCampaigns = useCallback(async () => {
     setCampaignsLoading(true);
     try {
       const res = await fetch("/api/campaigns", {
         headers: buildHeaders(),
+        credentials: "include",
         cache: "no-store",
       });
+      if (res.status === 401) {
+        handleSessionExpiredRedirect();
+        return;
+      }
       if (!res.ok) return;
       const data = (await res.json()) as { campaigns: CampaignWithCounts[] };
       setCampaigns(data.campaigns ?? []);
     } finally {
       setCampaignsLoading(false);
     }
-  }, [buildHeaders]);
+  }, [buildHeaders, handleSessionExpiredRedirect]);
 
   const fetchSenders = useCallback(async () => {
     try {
       const res = await fetch("/api/senders", {
         headers: buildHeaders(),
+        credentials: "include",
         cache: "no-store",
       });
       if (!res.ok) return;
@@ -200,7 +282,18 @@ export function DashboardClient({ user, onSignOut }: DashboardClientProps) {
     void fetchEmails();
     void fetchCampaigns();
     void fetchSenders();
-  }, [fetchHealth, fetchStats, fetchEmails, fetchCampaigns, fetchSenders]);
+    if (isGuest) {
+      void fetchGuestMe();
+    }
+  }, [
+    fetchHealth,
+    fetchStats,
+    fetchEmails,
+    fetchCampaigns,
+    fetchSenders,
+    isGuest,
+    fetchGuestMe,
+  ]);
 
   const handleCancelCampaign = useCallback(
     async (campaignId: string) => {
@@ -208,6 +301,7 @@ export function DashboardClient({ user, onSignOut }: DashboardClientProps) {
         const res = await fetch(`/api/campaigns/${campaignId}/cancel`, {
           method: "POST",
           headers: buildHeaders(),
+          credentials: "include",
         });
         const data = (await res.json()) as {
           cancelledCount?: number;
@@ -230,11 +324,75 @@ export function DashboardClient({ user, onSignOut }: DashboardClientProps) {
     [buildHeaders, pushToast, refreshAll],
   );
 
+  const handleRunDemoBurst = useCallback(async () => {
+    setRunningDemoBurst(true);
+    try {
+      const res = await fetch("/api/guest/demo-burst", {
+        method: "POST",
+        credentials: "include",
+      });
+      const data = (await res.json()) as { jobCount?: number; error?: string };
+      if (!res.ok) {
+        pushToast("error", data.error || "Unable to launch demo burst.");
+        return;
+      }
+      pushToast(
+        "success",
+        `Queued ${data.jobCount ?? 12} sandbox emails (4 send immediately, 8 roll over in 60s).`,
+      );
+      setActiveSection("campaigns");
+      refreshAll();
+    } catch {
+      pushToast("error", "Network error launching distributed demo.");
+    } finally {
+      setRunningDemoBurst(false);
+    }
+  }, [pushToast, refreshAll]);
+
+  const handleResetDemo = useCallback(async () => {
+    setResettingDemo(true);
+    try {
+      const res = await fetch("/api/guest/reset", {
+        method: "POST",
+        credentials: "include",
+      });
+      const data = (await res.json()) as {
+        quotas?: GuestQuotas;
+        error?: string;
+      };
+      if (!res.ok) {
+        pushToast("error", data.error || "Failed to reset guest workspace.");
+        return;
+      }
+      if (data.quotas) setGuestQuotas(data.quotas);
+      pushToast("success", "Sandbox workspace reset to initial sample data.");
+      refreshAll();
+    } catch {
+      pushToast("error", "Network error resetting sandbox.");
+    } finally {
+      setResettingDemo(false);
+    }
+  }, [pushToast, refreshAll]);
+
+  const handleExitDemo = useCallback(async () => {
+    setExitingDemo(true);
+    try {
+      await fetch("/api/auth/exit-guest", {
+        method: "POST",
+        credentials: "include",
+      });
+    } finally {
+      router.push("/login");
+      router.refresh();
+    }
+  }, [router]);
+
   useEffect(() => {
     void fetchHealth();
     void fetchStats();
     void fetchSenders();
-  }, [fetchHealth, fetchStats, fetchSenders]);
+    if (isGuest) void fetchGuestMe();
+  }, [fetchHealth, fetchStats, fetchSenders, isGuest, fetchGuestMe]);
 
   useEffect(() => {
     void fetchEmails();
@@ -246,30 +404,76 @@ export function DashboardClient({ user, onSignOut }: DashboardClientProps) {
 
   useEffect(() => {
     if (!autoRefresh) return;
-    const interval = setInterval(() => {
-      refreshAll();
-    }, 10_000);
+    const interval = setInterval(
+      () => {
+        refreshAll();
+      },
+      isGuest ? 5_000 : 10_000,
+    );
     return () => clearInterval(interval);
-  }, [autoRefresh, refreshAll]);
+  }, [autoRefresh, refreshAll, isGuest]);
+
+  const hasExpiredDeveloperOAuth =
+    !isGuest &&
+    senders.some(
+      (s) => s.sendingMode === "gmail_oauth" && s.oauthStatus === "expired",
+    );
 
   return (
     <AppShell
+      role={role}
       activeSection={activeSection}
       onSelectSection={setActiveSection}
       onOpenCompose={() => setComposeOpen(true)}
       onOpenSlack={() => setSlackOpen(true)}
       onSignOut={onSignOut}
+      onExitDemo={handleExitDemo}
       user={{ ...user, id: resolvedUserId }}
       health={health}
       healthError={healthError}
     >
       <div className="space-y-6">
+        {isGuest ? (
+          <GuestBanner
+            expiresAt={guestExpiresAt}
+            quotas={guestQuotas}
+            runningBurst={runningDemoBurst}
+            resetting={resettingDemo}
+            exiting={exitingDemo}
+            onRunDemoBurst={() => void handleRunDemoBurst()}
+            onResetDemo={() => void handleResetDemo()}
+            onExitDemo={() => void handleExitDemo()}
+          />
+        ) : null}
+
+        {hasExpiredDeveloperOAuth ? (
+          <div className="flex flex-col gap-3 rounded-xl border border-amber-200 bg-amber-50/70 px-4 py-3 sm:flex-row sm:items-center sm:justify-between">
+            <div className="flex items-center gap-2.5 text-xs text-amber-900">
+              <AlertTriangle
+                className="h-4 w-4 shrink-0 text-amber-700"
+                strokeWidth={1.75}
+              />
+              <span>
+                Google OAuth refresh token expired (7-day Testing mode limit)
+              </span>
+            </div>
+            {onReconnectGmail ? (
+              <form action={onReconnectGmail}>
+                <Button type="submit" variant="secondary" size="sm">
+                  Reconnect Gmail
+                </Button>
+              </form>
+            ) : null}
+          </div>
+        ) : null}
+
         {activeSection === "emails" || activeSection === "campaigns" ? (
-          <KpiStrip stats={stats} loading={statsLoading} />
+          <KpiStrip stats={stats} loading={statsLoading} role={role} />
         ) : null}
 
         {activeSection === "emails" ? (
           <EmailsView
+            role={role}
             emails={emails}
             stats={stats}
             loading={emailsLoading}
@@ -296,8 +500,11 @@ export function DashboardClient({ user, onSignOut }: DashboardClientProps) {
           />
         ) : activeSection === "agent" ? (
           <CampaignAgentView
+            role={role}
             senders={senders}
             userId={resolvedUserId}
+            devToken={devToken}
+            onQuotaChange={() => void fetchGuestMe()}
             onCampaignScheduled={(jobCount) => {
               pushToast("success", `Campaign scheduled: ${jobCount} emails queued`);
               refreshAll();
@@ -305,20 +512,31 @@ export function DashboardClient({ user, onSignOut }: DashboardClientProps) {
             onToast={pushToast}
           />
         ) : (
-          <ReplyTriageView userId={resolvedUserId} onToast={pushToast} />
+          <ReplyTriageView
+            role={role}
+            userId={resolvedUserId}
+            devToken={devToken}
+            onQuotaChange={() => void fetchGuestMe()}
+            onToast={pushToast}
+          />
         )}
       </div>
 
       <EmailDetailDrawer
         email={selectedEmail}
+        role={role}
+        userId={resolvedUserId}
+        devToken={devToken}
         onClose={() => setSelectedEmail(null)}
       />
 
       <ComposeCampaignModal
         open={composeOpen}
         onClose={() => setComposeOpen(false)}
+        role={role}
         senders={senders}
         userId={resolvedUserId}
+        devToken={devToken}
         onCreated={(jobCount) => {
           pushToast("success", `Campaign scheduled: ${jobCount} emails queued`);
           refreshAll();
@@ -326,13 +544,16 @@ export function DashboardClient({ user, onSignOut }: DashboardClientProps) {
         onError={(msg) => pushToast("error", msg)}
       />
 
-      <SlackIntegrationModal
-        open={slackOpen}
-        onClose={() => setSlackOpen(false)}
-        userId={resolvedUserId}
-        onSuccess={(msg) => pushToast("success", msg)}
-        onError={(msg) => pushToast("error", msg)}
-      />
+      {!isGuest ? (
+        <SlackIntegrationModal
+          open={slackOpen}
+          onClose={() => setSlackOpen(false)}
+          userId={resolvedUserId}
+          devToken={devToken}
+          onSuccess={(msg) => pushToast("success", msg)}
+          onError={(msg) => pushToast("error", msg)}
+        />
+      ) : null}
 
       <ToastContainer toasts={toasts} onDismiss={dismissToast} />
     </AppShell>

@@ -27,6 +27,10 @@ services:
     image: ghcr.io/abhi2004-dev/relayops-api:latest
     restart: unless-stopped
     env_file: .env
+    environment:
+      GUEST_DEMO_ENABLED: ${GUEST_DEMO_ENABLED:-true}
+      GUEST_SESSION_TTL_MINUTES: ${GUEST_SESSION_TTL_MINUTES:-60}
+      GUEST_GLOBAL_AI_DAILY_CAP: ${GUEST_GLOBAL_AI_DAILY_CAP:-100}
     depends_on:
       postgres:
         condition: service_healthy

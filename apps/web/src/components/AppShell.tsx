@@ -17,7 +17,7 @@ import {
   Webhook,
   X,
 } from "lucide-react";
-import type { HealthResponse } from "@relayops/shared";
+import type { HealthResponse, UserRole } from "@relayops/shared";
 import { Badge } from "./ui/Badge";
 import { Button } from "./ui/Button";
 
@@ -30,11 +30,13 @@ export interface AppShellUser {
 }
 
 export interface AppShellProps {
+  role?: UserRole;
   activeSection: NavSection;
   onSelectSection: (section: NavSection) => void;
   onOpenCompose: () => void;
   onOpenSlack: () => void;
   onSignOut: () => Promise<void>;
+  onExitDemo?: () => Promise<void>;
   user: AppShellUser;
   health: HealthResponse | null;
   healthError: boolean;
@@ -51,16 +53,19 @@ function getInitials(name?: string | null, email?: string | null): string {
 }
 
 export function AppShell({
+  role = "developer",
   activeSection,
   onSelectSection,
   onOpenCompose,
   onOpenSlack,
   onSignOut,
+  onExitDemo,
   user,
   health,
   healthError,
   children,
 }: AppShellProps) {
+  const isGuest = role === "guest";
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
 
   const pageTitleMap: Record<NavSection, string> = {
@@ -95,8 +100,8 @@ export function AppShell({
               RelayOps
             </span>
           </div>
-          <Badge variant="neutral" className="font-mono text-[10px]">
-            PROD
+          <Badge variant={isGuest ? "scheduled" : "neutral"} className="font-mono text-[10px]">
+            {isGuest ? "SANDBOX" : "PROD"}
           </Badge>
         </div>
 
@@ -165,30 +170,34 @@ export function AppShell({
             Reply Triage
           </button>
 
-          <a
-            href="/admin/queues"
-            target="_blank"
-            rel="noopener noreferrer"
-            className="flex w-full items-center justify-between rounded-lg px-2.5 py-2 text-sm font-medium text-zinc-600 transition-colors hover:bg-zinc-100 hover:text-zinc-950"
-          >
-            <span className="flex items-center gap-2.5">
-              <Activity className="h-4 w-4 shrink-0" strokeWidth={1.75} />
-              Queue Monitor
-            </span>
-            <ExternalLink className="h-3.5 w-3.5 text-zinc-400" strokeWidth={1.75} />
-          </a>
+          {!isGuest ? (
+            <>
+              <a
+                href="/admin/queues"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="flex w-full items-center justify-between rounded-lg px-2.5 py-2 text-sm font-medium text-zinc-600 transition-colors hover:bg-zinc-100 hover:text-zinc-950"
+              >
+                <span className="flex items-center gap-2.5">
+                  <Activity className="h-4 w-4 shrink-0" strokeWidth={1.75} />
+                  Queue Monitor
+                </span>
+                <ExternalLink className="h-3.5 w-3.5 text-zinc-400" strokeWidth={1.75} />
+              </a>
 
-          <button
-            type="button"
-            onClick={() => {
-              onOpenSlack();
-              setMobileNavOpen(false);
-            }}
-            className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-sm font-medium text-zinc-600 transition-colors hover:bg-zinc-100 hover:text-zinc-950"
-          >
-            <Webhook className="h-4 w-4 shrink-0" strokeWidth={1.75} />
-            Integrations
-          </button>
+              <button
+                type="button"
+                onClick={() => {
+                  onOpenSlack();
+                  setMobileNavOpen(false);
+                }}
+                className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-sm font-medium text-zinc-600 transition-colors hover:bg-zinc-100 hover:text-zinc-950"
+              >
+                <Webhook className="h-4 w-4 shrink-0" strokeWidth={1.75} />
+                Integrations
+              </button>
+            </>
+          ) : null}
 
           <Link
             href="/about"
@@ -208,23 +217,45 @@ export function AppShell({
             </div>
             <div className="min-w-0 flex-1">
               <p className="truncate text-xs font-medium text-zinc-950">
-                {user.name || "Authenticated User"}
+                {isGuest ? "Guest Evaluator" : user.name || "Authenticated User"}
               </p>
               <p className="truncate font-mono text-[11px] text-zinc-500">
-                {user.email || "—"}
+                {isGuest ? "Sandbox Session" : user.email || "—"}
               </p>
             </div>
           </div>
 
-          <form action={onSignOut} className="mt-2.5">
-            <button
-              type="submit"
-              className="flex h-8 w-full items-center justify-center gap-1.5 rounded-md border border-zinc-200 bg-zinc-50 text-xs font-medium text-zinc-700 transition-colors hover:bg-zinc-100 hover:text-zinc-950 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600"
-            >
-              <LogOut className="h-3.5 w-3.5" strokeWidth={1.75} />
-              Sign Out
-            </button>
-          </form>
+          {isGuest ? (
+            <div className="mt-2.5">
+              <button
+                type="button"
+                onClick={() => void onExitDemo?.()}
+                className="flex h-8 w-full items-center justify-center gap-1.5 rounded-md border border-zinc-200 bg-zinc-50 text-xs font-medium text-zinc-700 transition-colors hover:bg-zinc-100 hover:text-zinc-950 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600"
+              >
+                <LogOut className="h-3.5 w-3.5" strokeWidth={1.75} />
+                Exit Demo
+              </button>
+            </div>
+          ) : (
+            <form action={onSignOut} className="mt-2.5">
+              <button
+                type="submit"
+                className="flex h-8 w-full items-center justify-center gap-1.5 rounded-md border border-zinc-200 bg-zinc-50 text-xs font-medium text-zinc-700 transition-colors hover:bg-zinc-100 hover:text-zinc-950 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600"
+              >
+                <LogOut className="h-3.5 w-3.5" strokeWidth={1.75} />
+                Sign Out
+              </button>
+            </form>
+          )}
+        </div>
+
+        <div className="mt-2.5 px-1 text-center">
+          <Link
+            href="/privacy"
+            className="text-[11px] text-zinc-500 transition-colors hover:text-zinc-900"
+          >
+            Privacy Policy
+          </Link>
         </div>
       </div>
     </div>

@@ -18,6 +18,12 @@ import {
   AgentQuotaExceededError,
   type GenerateContentFn,
 } from "../agent/gemini";
+import {
+  GUEST_FALLBACK_REASON,
+  buildFallbackCampaignPlan,
+  buildFallbackReplyTriage,
+  consumeGuestAiQuota,
+} from "../agent/guestFallbacks";
 import { classifyReply } from "../agent/replyClassifier";
 import {
   mapAgentRunRow,
@@ -26,6 +32,7 @@ import {
   type CampaignRow,
   type EmailJobRow,
 } from "../db/mappers";
+import { requireAuth } from "../middleware/auth";
 import {
   enqueueEmailJob,
   type EnqueueEmailJobFn,
@@ -35,13 +42,14 @@ import {
   insertCampaignAndJobsTx,
   resolveCampaignSender,
 } from "../services/campaigns";
-import { extractExplicitUserId, resolveScopedUserId } from "./userScope";
+import { getClientIp } from "../utils/guestToken";
 
 const UuidSchema = z.string().uuid();
+const MAX_GUEST_RECIPIENTS = 25;
 
 export interface AgentRouterDeps {
   pool: Pool;
-  redis: Pick<Redis, "get">;
+  redis: Pick<Redis, "get" | "eval">;
   enqueueEmailJob?: EnqueueEmailJobFn;
   generateContent?: GenerateContentFn;
   fetchFn?: typeof fetch;
@@ -53,6 +61,7 @@ export function createAgentRouter(deps: AgentRouterDeps): Router {
 
   router.post(
     "/agent/plan",
+    requireAuth,
     async (req: Request, res: Response, next: NextFunction) => {
       const parsed = AgentPlanRequestSchema.safeParse(req.body);
       if (!parsed.success) {
@@ -64,22 +73,21 @@ export function createAgentRouter(deps: AgentRouterDeps): Router {
       }
 
       try {
-        const resolvedUser = await resolveScopedUserId(deps.pool, req);
-        if (resolvedUser.status !== 200) {
-          res.status(resolvedUser.status).json({ error: resolvedUser.error });
-          return;
-        }
+        const auth = req.auth!;
+        const isGuest = auth.role === "guest";
 
         const sender = await resolveCampaignSender(
           deps.pool,
-          parsed.data.senderId,
-          resolvedUser.userId,
+          isGuest ? undefined : parsed.data.senderId,
+          auth.userId,
+          auth.role,
         );
         if (!sender) {
-          res.status(parsed.data.senderId ? 404 : 400).json({
-            error: parsed.data.senderId
-              ? "Sender not found"
-              : "No sender available",
+          res.status(parsed.data.senderId && !isGuest ? 404 : 400).json({
+            error:
+              parsed.data.senderId && !isGuest
+                ? "Sender not found"
+                : "No sender available",
           });
           return;
         }
@@ -91,6 +99,88 @@ export function createAgentRouter(deps: AgentRouterDeps): Router {
         const senderEmail =
           senderEmailRes.rows[0]?.email ?? "sender@relayops.local";
 
+        if (isGuest) {
+          const quota = await consumeGuestAiQuota(deps.redis, {
+            userId: auth.userId,
+            ip: getClientIp(req),
+            kind: "plan",
+          });
+
+          const persistFallbackPlan = async () => {
+            const startAtIso = parsed.data.startAt ?? new Date().toISOString();
+            const fallback = await buildFallbackCampaignPlan(deps.redis, {
+              prompt: parsed.data.prompt,
+              leads: parsed.data.leads,
+              senderId: sender.id,
+              startAtIso,
+              maxRecipients: MAX_GUEST_RECIPIENTS,
+              windowSeconds: 60,
+            });
+            const inserted = await deps.pool.query<AgentRunRow>(
+              `INSERT INTO agent_runs (
+                 user_id,
+                 run_type,
+                 prompt,
+                 model,
+                 status,
+                 tool_trace,
+                 draft_payload,
+                 input_tokens,
+                 output_tokens,
+                 estimated_cost_usd
+               )
+               VALUES ($1, 'prompt_to_campaign', $2, 'demo-fallback:cached-v1', 'pending_approval', $3::jsonb, $4::jsonb, 0, 0, 0)
+               RETURNING *`,
+              [
+                auth.userId,
+                parsed.data.prompt,
+                JSON.stringify(fallback.toolTrace),
+                JSON.stringify(fallback.draft),
+              ],
+            );
+            const run = {
+              ...mapAgentRunRow(inserted.rows[0]),
+              isFallbackDemo: true,
+              fallbackReason: GUEST_FALLBACK_REASON,
+            };
+            res.status(201).json({
+              run,
+              isFallbackDemo: true,
+              fallbackReason: GUEST_FALLBACK_REASON,
+            });
+          };
+
+          if (!quota.allowed) {
+            await persistFallbackPlan();
+            return;
+          }
+
+          try {
+            const { run } = await planCampaignWithAgent(
+              {
+                pool: deps.pool,
+                redis: deps.redis,
+                generateContent: deps.generateContent,
+                fetchFn: deps.fetchFn,
+              },
+              {
+                userId: auth.userId,
+                senderId: sender.id,
+                senderEmail,
+                request: parsed.data,
+                maxRecipientsOverride: MAX_GUEST_RECIPIENTS,
+                windowSeconds: 60,
+              },
+            );
+            res.status(201).json({ run });
+            return;
+          } catch {
+            await persistFallbackPlan();
+            return;
+          }
+        }
+
+        // Developer Mode: full live LLM tool loop with zero guest quota/fallbacks
         const { run } = await planCampaignWithAgent(
           {
             pool: deps.pool,
@@ -99,7 +189,7 @@ export function createAgentRouter(deps: AgentRouterDeps): Router {
             fetchFn: deps.fetchFn,
           },
           {
-            userId: resolvedUser.userId,
+            userId: auth.userId,
             senderId: sender.id,
             senderEmail,
             request: parsed.data,
@@ -127,34 +217,31 @@ export function createAgentRouter(deps: AgentRouterDeps): Router {
 
   router.get(
     "/agent/runs",
+    requireAuth,
     async (req: Request, res: Response, next: NextFunction) => {
       try {
-        const explicit = extractExplicitUserId(req);
-        if (explicit.kind === "invalid") {
-          res
-            .status(400)
-            .json({ error: "Invalid userId format; expected UUID" });
-          return;
-        }
+        const result = await deps.pool.query<AgentRunRow>(
+          `SELECT *
+           FROM agent_runs
+           WHERE user_id = $1
+           ORDER BY created_at DESC
+           LIMIT 30`,
+          [req.auth!.userId],
+        );
 
-        const result =
-          explicit.kind === "ok"
-            ? await deps.pool.query<AgentRunRow>(
-                `SELECT *
-                 FROM agent_runs
-                 WHERE user_id = $1
-                 ORDER BY created_at DESC
-                 LIMIT 30`,
-                [explicit.userId],
-              )
-            : await deps.pool.query<AgentRunRow>(
-                `SELECT *
-                 FROM agent_runs
-                 ORDER BY created_at DESC
-                 LIMIT 30`,
-              );
-
-        res.json({ runs: result.rows.map(mapAgentRunRow) });
+        res.json({
+          runs: result.rows.map((row) => {
+            const mapped = mapAgentRunRow(row);
+            if (mapped.model === "demo-fallback:cached-v1") {
+              return {
+                ...mapped,
+                isFallbackDemo: true,
+                fallbackReason: GUEST_FALLBACK_REASON,
+              };
+            }
+            return mapped;
+          }),
+        });
       } catch (err) {
         next(err);
       }
@@ -163,6 +250,7 @@ export function createAgentRouter(deps: AgentRouterDeps): Router {
 
   router.post(
     "/agent/runs/:id/approve",
+    requireAuth,
     async (req: Request, res: Response, next: NextFunction) => {
       const idCheck = UuidSchema.safeParse(req.params.id);
       if (!idCheck.success) {
@@ -180,6 +268,16 @@ export function createAgentRouter(deps: AgentRouterDeps): Router {
       }
 
       const input = parsed.data;
+      const auth = req.auth!;
+      const isGuest = auth.role === "guest";
+
+      if (isGuest && input.recipients.length > MAX_GUEST_RECIPIENTS) {
+        res.status(400).json({
+          error: `Guest demo campaigns are capped at ${MAX_GUEST_RECIPIENTS} recipients`,
+        });
+        return;
+      }
+
       const startAtMs = Date.parse(input.startAt);
       if (Number.isNaN(startAtMs)) {
         res.status(400).json({ error: "Invalid startAt timestamp" });
@@ -187,12 +285,18 @@ export function createAgentRouter(deps: AgentRouterDeps): Router {
       }
 
       try {
-        const sender = await resolveCampaignSender(deps.pool, input.senderId);
+        const sender = await resolveCampaignSender(
+          deps.pool,
+          isGuest ? undefined : input.senderId,
+          auth.userId,
+          auth.role,
+        );
         if (!sender) {
-          res.status(input.senderId ? 404 : 400).json({
-            error: input.senderId
-              ? "Sender not found"
-              : "No sender available",
+          res.status(input.senderId && !isGuest ? 404 : 400).json({
+            error:
+              input.senderId && !isGuest
+                ? "Sender not found"
+                : "No sender available",
           });
           return;
         }
@@ -206,8 +310,8 @@ export function createAgentRouter(deps: AgentRouterDeps): Router {
           await client.query("BEGIN");
 
           const existingRun = await client.query<AgentRunRow>(
-            "SELECT * FROM agent_runs WHERE id = $1 FOR UPDATE",
-            [idCheck.data],
+            "SELECT * FROM agent_runs WHERE id = $1 AND user_id = $2 FOR UPDATE",
+            [idCheck.data, auth.userId],
           );
 
           const runRow = existingRun.rows[0];
@@ -268,6 +372,7 @@ export function createAgentRouter(deps: AgentRouterDeps): Router {
 
   router.post(
     "/agent/runs/:id/reject",
+    requireAuth,
     async (req: Request, res: Response, next: NextFunction) => {
       const idCheck = UuidSchema.safeParse(req.params.id);
       if (!idCheck.success) {
@@ -275,14 +380,16 @@ export function createAgentRouter(deps: AgentRouterDeps): Router {
         return;
       }
 
+      const userId = req.auth!.userId;
+
       try {
         const updated = await deps.pool.query<AgentRunRow>(
           `UPDATE agent_runs
            SET status = 'rejected',
                updated_at = NOW()
-           WHERE id = $1 AND status = 'pending_approval'
+           WHERE id = $1 AND user_id = $2 AND status = 'pending_approval'
            RETURNING *`,
-          [idCheck.data],
+          [idCheck.data, userId],
         );
 
         if (updated.rows[0]) {
@@ -291,8 +398,8 @@ export function createAgentRouter(deps: AgentRouterDeps): Router {
         }
 
         const existing = await deps.pool.query<{ status: string }>(
-          "SELECT status FROM agent_runs WHERE id = $1 LIMIT 1",
-          [idCheck.data],
+          "SELECT status FROM agent_runs WHERE id = $1 AND user_id = $2 LIMIT 1",
+          [idCheck.data, userId],
         );
         if (!existing.rows[0]) {
           res.status(404).json({ error: "Agent run not found" });
@@ -310,6 +417,7 @@ export function createAgentRouter(deps: AgentRouterDeps): Router {
 
   router.post(
     "/agent/triage-reply",
+    requireAuth,
     async (req: Request, res: Response, next: NextFunction) => {
       const parsed = TriageReplyRequestSchema.safeParse(req.body);
       if (!parsed.success) {
@@ -321,12 +429,103 @@ export function createAgentRouter(deps: AgentRouterDeps): Router {
       }
 
       try {
-        const resolvedUser = await resolveScopedUserId(deps.pool, req);
-        if (resolvedUser.status !== 200) {
-          res.status(resolvedUser.status).json({ error: resolvedUser.error });
-          return;
+        const auth = req.auth!;
+        const isGuest = auth.role === "guest";
+
+        if (isGuest) {
+          const quota = await consumeGuestAiQuota(deps.redis, {
+            userId: auth.userId,
+            ip: getClientIp(req),
+            kind: "triage",
+          });
+
+          const persistFallbackTriage = async () => {
+            const fallbackResult = buildFallbackReplyTriage(
+              parsed.data.replyText,
+            );
+            const inserted = await deps.pool.query<AgentRunRow>(
+              `INSERT INTO agent_runs (
+                 user_id,
+                 run_type,
+                 prompt,
+                 model,
+                 status,
+                 tool_trace,
+                 draft_payload,
+                 input_tokens,
+                 output_tokens,
+                 estimated_cost_usd
+               )
+               VALUES ($1, 'reply_triage', $2, 'demo-fallback:cached-v1', 'completed', '[]'::jsonb, $3::jsonb, 0, 0, 0)
+               RETURNING *`,
+              [
+                auth.userId,
+                parsed.data.replyText,
+                JSON.stringify(fallbackResult),
+              ],
+            );
+            const run = {
+              ...mapAgentRunRow(inserted.rows[0]),
+              isFallbackDemo: true,
+              fallbackReason: GUEST_FALLBACK_REASON,
+            };
+            res.status(200).json({
+              result: fallbackResult,
+              run,
+              isFallbackDemo: true,
+              fallbackReason: GUEST_FALLBACK_REASON,
+            });
+          };
+
+          if (!quota.allowed) {
+            await persistFallbackTriage();
+            return;
+          }
+
+          try {
+            const classified = await classifyReply(parsed.data, {
+              generateContent: deps.generateContent,
+              fetchFn: deps.fetchFn,
+            });
+
+            const inserted = await deps.pool.query<AgentRunRow>(
+              `INSERT INTO agent_runs (
+                 user_id,
+                 run_type,
+                 prompt,
+                 model,
+                 status,
+                 tool_trace,
+                 draft_payload,
+                 input_tokens,
+                 output_tokens,
+                 estimated_cost_usd
+               )
+               VALUES ($1, 'reply_triage', $2, $3, 'completed', '[]'::jsonb, $4::jsonb, $5, $6, $7)
+               RETURNING *`,
+              [
+                auth.userId,
+                parsed.data.replyText,
+                classified.model,
+                JSON.stringify(classified.result),
+                classified.inputTokens,
+                classified.outputTokens,
+                classified.estimatedCostUsd,
+              ],
+            );
+
+            res.status(200).json({
+              result: classified.result,
+              run: mapAgentRunRow(inserted.rows[0]),
+            });
+            return;
+          } catch {
+            await persistFallbackTriage();
+            return;
+          }
         }
 
+        // Developer Mode: direct live LLM triage
         const classified = await classifyReply(parsed.data, {
           generateContent: deps.generateContent,
           fetchFn: deps.fetchFn,
@@ -348,7 +547,7 @@ export function createAgentRouter(deps: AgentRouterDeps): Router {
            VALUES ($1, 'reply_triage', $2, $3, 'completed', '[]'::jsonb, $4::jsonb, $5, $6, $7)
            RETURNING *`,
           [
-            resolvedUser.userId,
+            auth.userId,
             parsed.data.replyText,
             classified.model,
             JSON.stringify(classified.result),

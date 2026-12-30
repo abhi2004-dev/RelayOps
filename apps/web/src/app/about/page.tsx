@@ -411,6 +411,20 @@ export default function AboutPage() {
           </div>
         </section>
       </main>
+
+      <footer className="border-t border-zinc-200 bg-white">
+        <div className="mx-auto flex max-w-[1120px] flex-wrap items-center justify-between gap-3 px-4 py-5 text-xs text-zinc-500 sm:px-6">
+          <span>RelayOps — Crash-Safe Agentic Email Execution Engine</span>
+          <div className="flex items-center gap-5">
+            <Link href="/privacy" className="transition-colors hover:text-zinc-950">
+              Privacy Policy
+            </Link>
+            <Link href="/login" className="transition-colors hover:text-zinc-950">
+              Sign In
+            </Link>
+          </div>
+        </div>
+      </footer>
     </div>
   );
 }

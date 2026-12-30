@@ -33,10 +33,13 @@ import type { ReconcileJobHandle } from "./queue/reconcile";
 import { createAgentRouter } from "./routes/agent";
 import { createCampaignsRouter } from "./routes/campaigns";
 import { createEmailsRouter } from "./routes/emails";
+import { createGuestRouter } from "./routes/guest";
 import { createMetricsRouter } from "./routes/metrics";
+import { createSandboxRouter } from "./routes/sandbox";
 import { createSlackRouter } from "./routes/slack";
 import { createStatsRouter } from "./routes/stats";
 import { createUsersRouter } from "./routes/users";
+import { createAuthMiddleware } from "./middleware/auth";
 
 loadEnv();
 
@@ -183,6 +186,20 @@ export function createApp(deps: {
 
     res.status(healthy ? 200 : 503).json(payload);
   });
+
+  app.use("/api", createAuthMiddleware(deps.pool));
+
+  app.use(
+    "/api",
+    createGuestRouter({
+      pool: deps.pool,
+      redis: deps.redis,
+      enqueueEmailJob: deps.enqueueEmailJob,
+      getQueueJob: deps.getQueueJob,
+      fetchFn: deps.fetchFn,
+    }),
+  );
+  app.use("/api", createSandboxRouter({ pool: deps.pool }));
 
   app.use(
     "/api",

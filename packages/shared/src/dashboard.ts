@@ -1,5 +1,11 @@
 import { z } from "zod";
 
+export const UserRoleSchema = z.enum(["developer", "guest"]);
+export type UserRole = z.infer<typeof UserRoleSchema>;
+
+export const CleanupStateSchema = z.enum(["active", "expiring"]);
+export type CleanupState = z.infer<typeof CleanupStateSchema>;
+
 export const SyncUserSchema = z.object({
   email: z.string().trim().email("Valid email is required"),
   name: z.string().trim().min(1).nullable().optional(),
@@ -14,7 +20,34 @@ export interface User {
   email: string;
   name: string | null;
   googleId: string | null;
+  role: UserRole;
+  expiresAt: string | null;
+  cleanupState: CleanupState;
   createdAt: string;
+}
+
+export interface GuestQuotas {
+  campaignAgentUsed: number;
+  campaignAgentLimit: number;
+  replyTriageUsed: number;
+  replyTriageLimit: number;
+  demoBurstUsed: number;
+  demoBurstLimit: number;
+  maxRecipientsPerCampaign: number;
+}
+
+export interface GuestConfig {
+  enabled: boolean;
+  sessionTtlMinutes: number;
+  turnstileSiteKey: string | null;
+}
+
+export interface GuestSessionStatus {
+  userId: string;
+  role: "guest";
+  expiresAt: string;
+  demoWindowSeconds: number;
+  quotas: GuestQuotas;
 }
 
 export const SaveSlackConnectionSchema = z.object({
