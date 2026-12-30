@@ -22,15 +22,29 @@ export async function syncUserWithApi(params: {
   email: string;
   name?: string | null;
   googleId?: string | null;
+  refreshToken?: string | null;
 }): Promise<string | undefined> {
   try {
+    const internalSecret =
+      process.env.NEXTAUTH_SECRET?.trim() ||
+      process.env.AUTH_SECRET?.trim() ||
+      "";
+
+    const headers: Record<string, string> = {
+      "Content-Type": "application/json",
+    };
+    if (internalSecret) {
+      headers["x-internal-secret"] = internalSecret;
+    }
+
     const response = await fetch(`${getInternalApiUrl()}/api/users/sync`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers,
       body: JSON.stringify({
         email: params.email,
         name: params.name ?? null,
         googleId: params.googleId ?? null,
+        ...(params.refreshToken ? { refreshToken: params.refreshToken } : {}),
       }),
       cache: "no-store",
     });
@@ -51,6 +65,14 @@ export const { handlers, signIn, signOut, auth } = NextAuth({
     Google({
       clientId: process.env.GOOGLE_CLIENT_ID ?? "",
       clientSecret: process.env.GOOGLE_CLIENT_SECRET ?? "",
+      authorization: {
+        params: {
+          scope:
+            "openid email profile https://www.googleapis.com/auth/gmail.send",
+          access_type: "offline",
+          prompt: "consent",
+        },
+      },
     }),
   ],
   secret: process.env.NEXTAUTH_SECRET || process.env.AUTH_SECRET,
@@ -61,11 +83,16 @@ export const { handlers, signIn, signOut, auth } = NextAuth({
   callbacks: {
     async jwt({ token, user, account }) {
       const email = user?.email ?? token.email;
-      if (email && !token.relayopsUserId) {
+      const isGoogleSignIn = account?.provider === "google";
+
+      if (email && (isGoogleSignIn || !token.relayopsUserId)) {
         const syncedId = await syncUserWithApi({
           email,
           name: user?.name ?? token.name,
           googleId: account?.providerAccountId ?? null,
+          refreshToken: isGoogleSignIn
+            ? (account.refresh_token ?? null)
+            : null,
         });
         if (syncedId) {
           token.relayopsUserId = syncedId;

@@ -8,6 +8,7 @@ import {
   parseManualRecipients,
   parseRecipientsCsv,
 } from "@/lib/recipients";
+import { Badge } from "./ui/Badge";
 import { Button } from "./ui/Button";
 import { Input, Select, Textarea } from "./ui/Input";
 import { Modal } from "./ui/Modal";
@@ -203,22 +204,43 @@ export function ComposeCampaignModal({
             error={fieldErrors.name}
           />
 
-          <Select
-            id="campaign-sender"
-            label="Sender"
-            value={senderId}
-            onChange={(e) => setSenderId(e.target.value)}
-          >
-            {senders.length === 0 ? (
-              <option value="">Default Sender</option>
-            ) : (
-              senders.map((sender) => (
-                <option key={sender.id} value={sender.id}>
-                  {sender.name ? `${sender.name} (${sender.email})` : sender.email}
-                </option>
-              ))
-            )}
-          </Select>
+          <div className="space-y-1">
+            <div className="flex items-center justify-between gap-2">
+              <label
+                htmlFor="campaign-sender"
+                className="block text-xs font-medium text-zinc-700"
+              >
+                Sender
+              </label>
+              {(() => {
+                const activeSender =
+                  senders.find((s) => s.id === senderId) ?? senders[0];
+                const isGmail = activeSender?.sendingMode === "gmail_oauth";
+                return (
+                  <Badge variant={isGmail ? "sent" : "neutral"}>
+                    {isGmail ? "Gmail OAuth" : "SMTP Sandbox"}
+                  </Badge>
+                );
+              })()}
+            </div>
+            <Select
+              id="campaign-sender"
+              value={senderId}
+              onChange={(e) => setSenderId(e.target.value)}
+            >
+              {senders.length === 0 ? (
+                <option value="">Default Sender</option>
+              ) : (
+                senders.map((sender) => (
+                  <option key={sender.id} value={sender.id}>
+                    {sender.name
+                      ? `${sender.name} (${sender.email})`
+                      : sender.email}
+                  </option>
+                ))
+              )}
+            </Select>
+          </div>
         </div>
 
         <Input

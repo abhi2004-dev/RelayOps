@@ -514,24 +514,43 @@ export function CampaignAgentView({
             </div>
 
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-              <Select
-                id="agent-sender"
-                label="Sender"
-                value={senderId}
-                onChange={(e) => setSenderId(e.target.value)}
-              >
-                {senders.length === 0 ? (
-                  <option value="">Default Sender</option>
-                ) : (
-                  senders.map((sender) => (
-                    <option key={sender.id} value={sender.id}>
-                      {sender.name
-                        ? `${sender.name} (${sender.email})`
-                        : sender.email}
-                    </option>
-                  ))
-                )}
-              </Select>
+              <div className="space-y-1">
+                <div className="flex items-center justify-between gap-2">
+                  <label
+                    htmlFor="agent-sender"
+                    className="block text-xs font-medium text-zinc-700"
+                  >
+                    Sender
+                  </label>
+                  {(() => {
+                    const activeSender =
+                      senders.find((s) => s.id === senderId) ?? senders[0];
+                    const isGmail = activeSender?.sendingMode === "gmail_oauth";
+                    return (
+                      <Badge variant={isGmail ? "sent" : "neutral"}>
+                        {isGmail ? "Gmail OAuth" : "SMTP Sandbox"}
+                      </Badge>
+                    );
+                  })()}
+                </div>
+                <Select
+                  id="agent-sender"
+                  value={senderId}
+                  onChange={(e) => setSenderId(e.target.value)}
+                >
+                  {senders.length === 0 ? (
+                    <option value="">Default Sender</option>
+                  ) : (
+                    senders.map((sender) => (
+                      <option key={sender.id} value={sender.id}>
+                        {sender.name
+                          ? `${sender.name} (${sender.email})`
+                          : sender.email}
+                      </option>
+                    ))
+                  )}
+                </Select>
+              </div>
 
               <Input
                 id="agent-start-at"

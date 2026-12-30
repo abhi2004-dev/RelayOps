@@ -129,6 +129,15 @@ const MIGRATIONS: Migration[] = [
         ON agent_runs (user_id, created_at DESC);
     `,
   },
+  {
+    version: "003_sender_oauth",
+    sql: `
+      ALTER TABLE senders
+        ADD COLUMN IF NOT EXISTS sending_mode TEXT NOT NULL DEFAULT 'smtp',
+        ADD COLUMN IF NOT EXISTS oauth_refresh_token_enc TEXT,
+        ADD COLUMN IF NOT EXISTS oauth_connected_at TIMESTAMPTZ;
+    `,
+  },
 ];
 
 async function seedDefaults(client: PoolClient): Promise<void> {

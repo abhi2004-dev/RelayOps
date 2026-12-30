@@ -1,3 +1,4 @@
+import crypto from "node:crypto";
 import {
   Router,
   type NextFunction,
@@ -13,6 +14,13 @@ import {
   type SenderRow,
   type UserRow,
 } from "../db/mappers";
+import { encryptSecret } from "../utils/tokenCrypto";
+
+function timingSafeMatch(a: string, b: string): boolean {
+  const hashA = crypto.createHash("sha256").update(a).digest();
+  const hashB = crypto.createHash("sha256").update(b).digest();
+  return crypto.timingSafeEqual(hashA, hashB);
+}
 
 export function createUsersRouter(deps: { pool: Pool }): Router {
   const router = Router();
@@ -29,7 +37,31 @@ export function createUsersRouter(deps: { pool: Pool }): Router {
         return;
       }
 
-      const { email, name = null, googleId = null } = parsed.data;
+      const {
+        email,
+        name = null,
+        googleId = null,
+        refreshToken = null,
+      } = parsed.data;
+
+      if (refreshToken) {
+        const expectedSecret =
+          process.env.NEXTAUTH_SECRET?.trim() ||
+          process.env.AUTH_SECRET?.trim();
+        const providedSecret = req.header("x-internal-secret")?.trim() ?? "";
+
+        if (
+          !expectedSecret ||
+          !providedSecret ||
+          !timingSafeMatch(providedSecret, expectedSecret)
+        ) {
+          res.status(403).json({
+            error: "Forbidden: invalid internal secret for OAuth token sync",
+          });
+          return;
+        }
+      }
+
       const client = await deps.pool.connect();
 
       try {
@@ -62,7 +94,16 @@ export function createUsersRouter(deps: { pool: Pool }): Router {
         }
 
         const existingSender = await client.query<SenderRow>(
-          `SELECT id, user_id, email, name, hourly_limit, created_at
+          `SELECT
+             id,
+             user_id,
+             email,
+             name,
+             hourly_limit,
+             sending_mode,
+             oauth_connected_at,
+             (oauth_refresh_token_enc IS NOT NULL) AS has_oauth_token,
+             created_at
            FROM senders
            WHERE user_id = $1
            ORDER BY created_at ASC
@@ -71,15 +112,75 @@ export function createUsersRouter(deps: { pool: Pool }): Router {
         );
 
         let senderRow = existingSender.rows[0];
-        if (!senderRow) {
+
+        if (refreshToken) {
+          const encryptedToken = encryptSecret(refreshToken);
+
+          if (senderRow) {
+            const updatedSender = await client.query<SenderRow>(
+              `UPDATE senders
+               SET email = $1,
+                   name = COALESCE($2, name),
+                   sending_mode = 'gmail_oauth',
+                   oauth_refresh_token_enc = $3,
+                   oauth_connected_at = NOW()
+               WHERE id = $4
+               RETURNING
+                 id,
+                 user_id,
+                 email,
+                 name,
+                 hourly_limit,
+                 sending_mode,
+                 oauth_connected_at,
+                 (oauth_refresh_token_enc IS NOT NULL) AS has_oauth_token,
+                 created_at`,
+              [userRow.email, userRow.name, encryptedToken, senderRow.id],
+            );
+            senderRow = updatedSender.rows[0];
+          } else {
+            const insertedOAuthSender = await client.query<SenderRow>(
+              `INSERT INTO senders (
+                 user_id,
+                 email,
+                 name,
+                 sending_mode,
+                 oauth_refresh_token_enc,
+                 oauth_connected_at
+               )
+               VALUES ($1, $2, $3, 'gmail_oauth', $4, NOW())
+               RETURNING
+                 id,
+                 user_id,
+                 email,
+                 name,
+                 hourly_limit,
+                 sending_mode,
+                 oauth_connected_at,
+                 (oauth_refresh_token_enc IS NOT NULL) AS has_oauth_token,
+                 created_at`,
+              [userRow.id, userRow.email, userRow.name, encryptedToken],
+            );
+            senderRow = insertedOAuthSender.rows[0];
+          }
+        } else if (!senderRow) {
           const defaultSenderEmail = isValidSenderEmail(process.env.SMTP_USER)
             ? process.env.SMTP_USER.trim()
             : "sender@relayops.local";
 
           const insertedSender = await client.query<SenderRow>(
-            `INSERT INTO senders (user_id, email, name)
-             VALUES ($1, $2, $3)
-             RETURNING id, user_id, email, name, hourly_limit, created_at`,
+            `INSERT INTO senders (user_id, email, name, sending_mode)
+             VALUES ($1, $2, $3, 'smtp')
+             RETURNING
+               id,
+               user_id,
+               email,
+               name,
+               hourly_limit,
+               sending_mode,
+               oauth_connected_at,
+               (oauth_refresh_token_enc IS NOT NULL) AS has_oauth_token,
+               created_at`,
             [userRow.id, defaultSenderEmail, "Default Sender"],
           );
           senderRow = insertedSender.rows[0];

@@ -4,6 +4,7 @@ export const SyncUserSchema = z.object({
   email: z.string().trim().email("Valid email is required"),
   name: z.string().trim().min(1).nullable().optional(),
   googleId: z.string().trim().min(1).nullable().optional(),
+  refreshToken: z.string().trim().min(1).nullable().optional(),
 });
 
 export type SyncUserInput = z.infer<typeof SyncUserSchema>;

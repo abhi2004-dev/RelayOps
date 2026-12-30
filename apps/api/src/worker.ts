@@ -24,7 +24,12 @@ import {
   type RateLimitCheckResult,
 } from "./queue/rateLimiter";
 import { reconcileScheduledJobs } from "./queue/reconcile";
-import { closeMailer, sendEmail, type SendEmailResult } from "./services/mailer";
+import {
+  closeMailer,
+  sendEmail,
+  sendViaGmailOAuth,
+  type SendEmailResult,
+} from "./services/mailer";
 import { notifySlackRateLimit } from "./services/slack";
 
 loadEnv();
@@ -43,6 +48,8 @@ interface JoinedEmailJobRow {
   sender_email: string;
   sender_name: string | null;
   sender_hourly_limit: number;
+  sending_mode: string;
+  oauth_refresh_token_enc: string | null;
   campaign_hourly_limit: number | null;
 }
 
@@ -50,6 +57,7 @@ export interface EmailProcessorDeps {
   pool: Pool;
   redis: Pick<Redis, "eval" | "set" | "incr">;
   sendEmail?: typeof sendEmail;
+  sendViaGmailOAuth?: typeof sendViaGmailOAuth;
   checkHourlyLimit?: (
     redis: Pick<Redis, "eval">,
     senderId: string,
@@ -82,6 +90,7 @@ function formatFromAddress(email: string, name: string | null): string {
 
 export function createEmailJobProcessor(deps: EmailProcessorDeps) {
   const send = deps.sendEmail ?? sendEmail;
+  const sendGmail = deps.sendViaGmailOAuth ?? sendViaGmailOAuth;
   const checkLimit = deps.checkHourlyLimit ?? checkAndConsumeHourlyLimit;
   const refundLimit = deps.refundHourlyLimit ?? refundHourlyLimit;
   const shouldAlert = deps.shouldNotifySlack ?? shouldNotifySlackRateLimit;
@@ -106,6 +115,8 @@ export function createEmailJobProcessor(deps: EmailProcessorDeps) {
          s.email AS sender_email,
          s.name AS sender_name,
          s.hourly_limit AS sender_hourly_limit,
+         s.sending_mode,
+         s.oauth_refresh_token_enc,
          c.hourly_limit AS campaign_hourly_limit
        FROM email_jobs j
        JOIN senders s ON s.id = j.sender_id
@@ -182,12 +193,22 @@ export function createEmailJobProcessor(deps: EmailProcessorDeps) {
     }
 
     try {
-      const result = await send({
-        from: formatFromAddress(record.sender_email, record.sender_name),
-        to: record.recipient,
-        subject: record.subject,
-        text: record.body,
-      });
+      const result =
+        record.sending_mode === "gmail_oauth" && record.oauth_refresh_token_enc
+          ? await sendGmail({
+              fromEmail: record.sender_email,
+              fromName: record.sender_name,
+              to: record.recipient,
+              subject: record.subject,
+              body: record.body,
+              refreshTokenEnc: record.oauth_refresh_token_enc,
+            })
+          : await send({
+              from: formatFromAddress(record.sender_email, record.sender_name),
+              to: record.recipient,
+              subject: record.subject,
+              text: record.body,
+            });
 
       await deps.pool.query(
         `UPDATE email_jobs

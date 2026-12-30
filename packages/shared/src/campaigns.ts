@@ -1,5 +1,8 @@
 import { z } from "zod";
 
+export const SendingModeSchema = z.enum(["gmail_oauth", "smtp"]);
+export type SendingMode = z.infer<typeof SendingModeSchema>;
+
 export const EmailStatusSchema = z.enum([
   "scheduled",
   "processing",
@@ -31,6 +34,9 @@ export interface Sender {
   email: string;
   name: string | null;
   hourlyLimit: number;
+  sendingMode: SendingMode;
+  oauthConnected: boolean;
+  oauthConnectedAt: string | null;
   createdAt: string;
 }
 

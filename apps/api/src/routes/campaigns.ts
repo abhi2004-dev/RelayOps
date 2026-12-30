@@ -51,14 +51,32 @@ export function createCampaignsRouter(deps: CampaignsRouterDeps): Router {
 
         const result = explicit.kind === "ok"
           ? await deps.pool.query<SenderRow>(
-              `SELECT id, user_id, email, name, hourly_limit, created_at
+              `SELECT
+                 id,
+                 user_id,
+                 email,
+                 name,
+                 hourly_limit,
+                 sending_mode,
+                 oauth_connected_at,
+                 (oauth_refresh_token_enc IS NOT NULL) AS has_oauth_token,
+                 created_at
                FROM senders
                WHERE user_id = $1
                ORDER BY created_at ASC`,
               [explicit.userId],
             )
           : await deps.pool.query<SenderRow>(
-              `SELECT id, user_id, email, name, hourly_limit, created_at
+              `SELECT
+                 id,
+                 user_id,
+                 email,
+                 name,
+                 hourly_limit,
+                 sending_mode,
+                 oauth_connected_at,
+                 (oauth_refresh_token_enc IS NOT NULL) AS has_oauth_token,
+                 created_at
                FROM senders
                ORDER BY created_at ASC`,
             );

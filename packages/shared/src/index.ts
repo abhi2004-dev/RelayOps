@@ -8,8 +8,10 @@ export {
 } from "./health";
 
 export {
+  SendingModeSchema,
   EmailStatusSchema,
   CreateCampaignSchema,
+  type SendingMode,
   type EmailStatus,
   type CreateCampaignInput,
   type Sender,

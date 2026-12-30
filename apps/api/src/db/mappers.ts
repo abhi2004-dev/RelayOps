@@ -8,6 +8,7 @@ import type {
   EmailJob,
   EmailStatus,
   Sender,
+  SendingMode,
   SlackConnection,
   User,
 } from "@relayops/shared";
@@ -52,6 +53,9 @@ export interface SenderRow {
   email: string;
   name: string | null;
   hourly_limit: number;
+  sending_mode?: SendingMode | string | null;
+  oauth_connected_at?: Date | string | null;
+  has_oauth_token?: boolean;
   created_at: Date | string;
 }
 
@@ -153,12 +157,23 @@ export function mapSlackConnectionRow(
 }
 
 export function mapSenderRow(row: SenderRow): Sender {
+  const mode: SendingMode =
+    row.sending_mode === "gmail_oauth" ? "gmail_oauth" : "smtp";
+  const oauthConnected = Boolean(
+    mode === "gmail_oauth" && (row.oauth_connected_at || row.has_oauth_token),
+  );
+
   return {
     id: row.id,
     userId: row.user_id,
     email: row.email,
     name: row.name,
     hourlyLimit: row.hourly_limit,
+    sendingMode: mode,
+    oauthConnected,
+    oauthConnectedAt: row.oauth_connected_at
+      ? toIso(row.oauth_connected_at)
+      : null,
     createdAt: toIso(row.created_at),
   };
 }
