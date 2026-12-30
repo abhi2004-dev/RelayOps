@@ -9,7 +9,7 @@ import express, {
   type Request,
   type Response,
 } from "express";
-import rateLimit from "express-rate-limit";
+import { rateLimit } from "express-rate-limit";
 import helmet from "helmet";
 import type Redis from "ioredis";
 import type { Pool } from "pg";
