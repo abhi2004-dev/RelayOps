@@ -1,8 +1,10 @@
 "use client";
 
 import { useState, type ReactNode } from "react";
+import Link from "next/link";
 import {
   Activity,
+  BookOpen,
   Bot,
   ExternalLink,
   Layers,
@@ -187,6 +189,14 @@ export function AppShell({
             <Webhook className="h-4 w-4 shrink-0" strokeWidth={1.75} />
             Integrations
           </button>
+
+          <Link
+            href="/about"
+            className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-sm font-medium text-zinc-600 transition-colors hover:bg-zinc-100 hover:text-zinc-950"
+          >
+            <BookOpen className="h-4 w-4 shrink-0" strokeWidth={1.75} />
+            About / Architecture
+          </Link>
         </nav>
       </div>
 

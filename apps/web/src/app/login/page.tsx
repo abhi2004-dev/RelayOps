@@ -1,5 +1,6 @@
+import Link from "next/link";
 import { redirect } from "next/navigation";
-import { Send } from "lucide-react";
+import { ArrowRight, Send } from "lucide-react";
 import { auth, signIn } from "@/auth";
 
 export const dynamic = "force-dynamic";
@@ -11,7 +12,7 @@ export default async function LoginPage() {
   }
 
   return (
-    <main className="flex min-h-screen items-center justify-center bg-zinc-50 px-4 py-12">
+    <main className="flex min-h-screen flex-col items-center justify-center bg-zinc-50 px-4 py-12">
       <div className="w-full max-w-sm rounded-xl border border-zinc-200 bg-white p-8 shadow-sm">
         <div className="flex items-center gap-2.5">
           <div className="flex h-8 w-8 items-center justify-center rounded-lg border border-zinc-200 bg-zinc-50 text-zinc-900">
@@ -57,6 +58,16 @@ export default async function LoginPage() {
         <p className="mt-5 border-t border-zinc-200 pt-4 text-xs text-zinc-500">
           Protected by Google OAuth 2.0 via Auth.js
         </p>
+      </div>
+
+      <div className="mt-5 text-center">
+        <Link
+          href="/about"
+          className="inline-flex items-center gap-1.5 text-xs font-medium text-zinc-600 transition-colors hover:text-blue-600 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600"
+        >
+          <span>Evaluating this project? View Architecture, Benchmarks &amp; Screenshots</span>
+          <ArrowRight className="h-3.5 w-3.5" strokeWidth={1.75} />
+        </Link>
       </div>
     </main>
   );
